@@ -5,9 +5,8 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { waitForClientSession } from '@/lib/wait-client-session'
 import { isPlatformAdminEmail } from '@/lib/platform-admin'
-import { DEFAULT_BRAND_COLORS } from '@/lib/hex-color'
 
-type AdminTab = 'saloni' | 'usluge' | 'lager' | 'termini' | 'zaposleni' | 'rashodi' | 'lojalnost' | 'pretplate' | 'poruke'
+type AdminTab = 'saloni' | 'usluge' | 'lager' | 'termini' | 'zaposleni' | 'rashodi' | 'lojalnost' | 'kupci_crna_lista' | 'zalbe' | 'pretplate' | 'poruke'
 
 interface AdminDataRow {
   id: string
@@ -22,6 +21,8 @@ const TAB_LABELS: Record<AdminTab, string> = {
   zaposleni: 'Zaposleni',
   rashodi: 'Rashodi',
   lojalnost: 'Lojalnost',
+  kupci_crna_lista: 'Crna lista',
+  zalbe: 'Prigovori / Žalbe',
   pretplate: 'Pretplate',
   poruke: 'Poruke',
 }
@@ -72,6 +73,8 @@ export default function AdminPage() {
   const [uspjeh, setUspjeh] = useState('')
   const [cuvanje, setCuvanje] = useState(false)
   const [jeNovi, setJeNovi] = useState(false)
+  const [pendingZalbeCount, setPendingZalbeCount] = useState<number>(0)
+  const [loadedAtMs, setLoadedAtMs] = useState<number>(0)
   const [selektovanSalon, setSelektovanSalon] = useState<{ id: string; naziv: string } | null>(null)
   const selektovanSalonRef = useRef<{ id: string; naziv: string } | null>(null)
 
@@ -83,6 +86,21 @@ export default function AdminPage() {
   const cardStyle: React.CSSProperties = { background: '#111', border: `0.5px solid ${goldBorder}`, borderRadius: '16px', padding: '20px' }
   const inputStyle: React.CSSProperties = { width: '100%', background: '#1a1a1a', border: `0.5px solid ${goldBorder}`, borderRadius: '10px', padding: '12px 14px', fontSize: '14px', color: text }
   const labelStyle: React.CSSProperties = { fontSize: '11px', color: muted, display: 'block', marginBottom: '5px', letterSpacing: '.3px' }
+
+  const osvjeziBrojZalbi = useCallback(async (token: string) => {
+    try {
+      const res = await fetch('/api/admin/zalbe', { headers: { Authorization: `Bearer ${token}` } })
+      if (!res.ok) return
+      const json = (await res.json()) as { pending_count?: number; data?: Array<{ status?: string }> }
+      if (typeof json.pending_count === 'number') {
+        setPendingZalbeCount(json.pending_count)
+      } else if (Array.isArray(json.data)) {
+        setPendingZalbeCount(json.data.filter((z) => z.status === 'na_cekanju').length)
+      }
+    } catch {
+      // ignoriši ako migracija još nije pokrenuta
+    }
+  }, [])
 
   const ucitajPodatke = useCallback(async (token: string, tabela: string) => {
     if (tabela === 'pretplate') {
@@ -97,15 +115,32 @@ export default function AdminPage() {
       selektovanSalonRef.current = null
       return
     }
+    if (tabela === 'zalbe') {
+      const res = await fetch('/api/admin/zalbe', { headers: { Authorization: `Bearer ${token}` } })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error || 'Greška')
+      const rows = (json.data || []) as AdminDataRow[]
+      setPodaci(rows)
+      setPendingZalbeCount(
+        typeof json.pending_count === 'number'
+          ? json.pending_count
+          : rows.filter((r) => r.status === 'na_cekanju').length,
+      )
+      setGreska('')
+      setUspjeh('')
+      setForma({})
+      return
+    }
     const data = await apiGet(token, tabela)
     setPodaci(data)
+    setLoadedAtMs(Date.now())
     setGreska('')
     setUspjeh('')
     if (tabela === 'saloni') {
       setForma({})
       setSelektovanSalon(null)
       selektovanSalonRef.current = null
-    } else if (selektovanSalonRef.current) {
+    } else if (selektovanSalonRef.current && tabela !== 'kupci_crna_lista') {
       setForma({ salon_id: selektovanSalonRef.current.id })
     } else {
       setForma({})
@@ -121,7 +156,17 @@ export default function AdminPage() {
         if (!session?.user) { router.replace('/login'); return }
         if (!isPlatformAdminEmail(session.user.email)) { router.replace('/dashboard'); return }
         setAutorizovan(true)
-        await ucitajPodatke(session.access_token, 'saloni')
+        const tabParam =
+          typeof window !== 'undefined'
+            ? (new URLSearchParams(window.location.search).get('tab') as AdminTab | null)
+            : null
+        const initialTab: AdminTab =
+          tabParam && Object.prototype.hasOwnProperty.call(TAB_LABELS, tabParam) ? tabParam : 'saloni'
+        if (initialTab !== 'saloni') setAktivnaTabela(initialTab)
+        await Promise.all([
+          ucitajPodatke(session.access_token, initialTab),
+          osvjeziBrojZalbi(session.access_token),
+        ])
       } catch (e) {
         if (!cancelled) setGreska(e instanceof Error ? e.message : 'Greška.')
       } finally { if (!cancelled) setUcitavanje(false) }
@@ -192,7 +237,7 @@ export default function AdminPage() {
       const token = await fetchToken()
       const id = forma.id || ''
       const data = { ...forma }
-      if ((aktivnaTabela === 'lojalnost' || aktivnaTabela === 'saloni') && data.aktivan !== undefined) {
+      if ((aktivnaTabela === 'lojalnost' || aktivnaTabela === 'saloni' || aktivnaTabela === 'kupci_crna_lista') && data.aktivan !== undefined) {
         data.aktivan = String(data.aktivan) === 'true' ? 'true' : 'false'
       }
       const saved = await apiSave(token, aktivnaTabela, data, id || undefined)
@@ -208,12 +253,55 @@ export default function AdminPage() {
     if (!confirm('Sigurno obrišite ovaj red?')) return
     try {
       const token = await fetchToken()
-      await apiDelete(token, aktivnaTabela, id)
+      if (aktivnaTabela === 'zalbe') {
+        const res = await fetch(`/api/admin/zalbe?id=${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        const json = await res.json()
+        if (!res.ok) throw new Error(json.error || 'Brisanje nije uspjelo.')
+      } else {
+        await apiDelete(token, aktivnaTabela, id)
+      }
       setUspjeh('Red obrisan.')
       setForma({})
       setTimeout(() => setUspjeh(''), 3000)
       await ucitajPodatke(token, aktivnaTabela)
     } catch (e) { setGreska(e instanceof Error ? e.message : 'Greška.') }
+  }
+
+  const obradiZalbu = async (action: 'odobri' | 'odbij') => {
+    if (!forma.id) return
+    if (action === 'odobri' && !confirm('Odobriti žalbu i trajno obrisati blokadu kupca sa crne liste?')) return
+    setCuvanje(true)
+    setGreska('')
+    setUspjeh('')
+    try {
+      const token = await fetchToken()
+      const res = await fetch('/api/admin/zalbe', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          id: forma.id,
+          action,
+          admin_napomena: forma.admin_napomena || '',
+        }),
+      })
+      const json = (await res.json()) as { error?: string; message?: string; data?: AdminDataRow }
+      if (!res.ok) throw new Error(json.error || 'Obrada žalbe nije uspjela.')
+      setUspjeh(json.message || 'Žalba je obrađena.')
+      setTimeout(() => setUspjeh(''), 4000)
+      await ucitajPodatke(token, 'zalbe')
+      await osvjeziBrojZalbi(token)
+      if (json.data) izaberiRed(json.data)
+    } catch (e) {
+      setGreska(e instanceof Error ? e.message : 'Greška.')
+    } finally {
+      setCuvanje(false)
+    }
   }
 
   const odjava = async () => {
@@ -228,9 +316,11 @@ export default function AdminPage() {
         usluge: ['id', 'salon_id', 'naziv', 'cijena', 'trajanje', 'opis', 'kategorija', 'aktivan', 'slika_url'],
         lager: ['id', 'salon_id', 'naziv', 'kategorija', 'kolicina', 'minimum', 'jedinica'],
         termini: ['id', 'salon_id', 'client_id', 'zaposleni_id', 'usluga_id', 'ime_klijenta', 'telefon_klijenta', 'datum_vrijeme', 'napomena', 'status'],
-        zaposleni: ['id', 'salon_id', 'ime', 'uloga', 'foto_url', 'aktivan'],
+        zaposleni: ['id', 'salon_id', 'ime', 'uloga', 'smjena_od', 'smjena_do', 'pauza_od', 'pauza_do', 'foto_url', 'aktivan'],
         rashodi: ['id', 'salon_id', 'naziv', 'iznos', 'kategorija', 'datum', 'napomena'],
         lojalnost: ['id', 'salon_id', 'aktivan', 'tip', 'svaki_koji', 'vrijednost'],
+        kupci_crna_lista: ['id', 'salon_id', 'auth_user_id', 'ime', 'telefon', 'razlog', 'nivo', 'broj_prekrsaja', 'blocked_until', 'aktivan'],
+        zalbe: ['id', 'ime', 'telefon', 'email', 'nivo', 'razlog_blokade', 'razlog_zalbe', 'status', 'admin_napomena'],
         pretplate: ['salon_naziv', 'plan_tip', 'status', 'starts_at', 'expires_at', 'cijena_eur'],
         poruke: ['id', 'name', 'email', 'subject', 'type', 'status', 'created_at'],
       }
@@ -249,7 +339,7 @@ export default function AdminPage() {
   if (!autorizovan) return null
 
   const fields = getFields()
-  const tabNav: AdminTab[] = ['saloni', 'usluge', 'lager', 'termini', 'zaposleni', 'rashodi', 'lojalnost', 'pretplate', 'poruke']
+  const tabNav: AdminTab[] = ['saloni', 'usluge', 'lager', 'termini', 'zaposleni', 'rashodi', 'lojalnost', 'kupci_crna_lista', 'zalbe', 'pretplate', 'poruke']
   const ignoreFields = new Set(['created_at', 'updated_at', '_table'])
 
   return (
@@ -273,8 +363,19 @@ export default function AdminPage() {
                 padding: '10px 18px', borderRadius: '10px', border: `0.5px solid ${aktivnaTabela === t ? gold : goldBorder}`,
                 background: aktivnaTabela === t ? 'rgba(212,175,55,.12)' : '#111', color: aktivnaTabela === t ? gold : muted,
                 cursor: 'pointer', fontSize: '13px', fontWeight: aktivnaTabela === t ? 600 : 400, fontFamily: 'sans-serif',
+                display: 'inline-flex', alignItems: 'center', gap: '8px',
               }}
-            >{TAB_LABELS[t]}</button>
+            >
+              <span>{TAB_LABELS[t]}</span>
+              {t === 'zalbe' && pendingZalbeCount > 0 && (
+                <span style={{
+                  background: '#d4af37', color: '#0a0a0a', borderRadius: '999px',
+                  padding: '1px 7px', fontSize: '11px', fontWeight: 700,
+                }}>
+                  {pendingZalbeCount}
+                </span>
+              )}
+            </button>
           ))}
         </div>
 
@@ -290,7 +391,7 @@ export default function AdminPage() {
           <div style={cardStyle}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
               <h2 style={{ fontSize: '16px', fontWeight: 500 }}>{TAB_LABELS[aktivnaTabela]} ({podaci.length})</h2>
-              {aktivnaTabela !== 'pretplate' && <button onClick={noviRed} style={{ background: 'transparent', border: `0.5px solid ${goldBorder}`, color: gold, padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontFamily: 'sans-serif' }}>+ Novi</button>}
+              {aktivnaTabela !== 'pretplate' && aktivnaTabela !== 'zalbe' && <button onClick={noviRed} style={{ background: 'transparent', border: `0.5px solid ${goldBorder}`, color: gold, padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontFamily: 'sans-serif' }}>+ Novi</button>}
             </div>
             <div style={{ maxHeight: 'calc(100vh - 280px)', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
               {podaci.map(row => {
@@ -298,7 +399,17 @@ export default function AdminPage() {
                 const salon = row.salon ? (row.salon as Record<string, unknown>) : null
                 const naslov = aktivnaTabela === 'pretplate'
                   ? (salon?.naziv as string || '?')
-                  : [row.naziv, row.ime, row.email, String(row.id).slice(0, 8)].filter(Boolean)[0] as string || String(row.id).slice(0, 8)
+                  : aktivnaTabela === 'kupci_crna_lista'
+                    ? `${String(row.ime || 'Kupac')} (${String(row.telefon || '?')})`
+                    : aktivnaTabela === 'zalbe'
+                      ? `${String(row.ime || row.telefon || 'Kupac')} — ${row.status === 'odobrena' ? 'Odobrena' : row.status === 'odbijena' ? 'Odbijena' : 'Na čekanju'}`
+                      : [row.naziv, row.ime, row.email, String(row.id).slice(0, 8)].filter(Boolean)[0] as string || String(row.id).slice(0, 8)
+                const blIstekla =
+                  aktivnaTabela === 'kupci_crna_lista' &&
+                  (row.aktivan === false ||
+                    (typeof row.blocked_until === 'string' &&
+                      loadedAtMs > 0 &&
+                      new Date(row.blocked_until).getTime() <= loadedAtMs))
                 return (
                   <button key={String(row.id)} type="button" onClick={() => izaberiRed(row)}
                     style={{
@@ -312,7 +423,11 @@ export default function AdminPage() {
                     <div style={{ fontSize: '10px', color: muted, marginTop: '2px' }}>
                       {aktivnaTabela === 'pretplate'
                         ? `${plan?.naziv as string || '?'} · ${row.status as string || '?'}`
-                        : String(row.id).slice(0, 8) + '…'
+                        : aktivnaTabela === 'kupci_crna_lista'
+                          ? `${Number(row.nivo) === 3 ? '3. nivo · Trajna' : Number(row.nivo) === 2 ? '2. nivo · 1 mjesec' : '1. nivo · 7 dana'} · ${String(row.salon_naziv || 'Salon')} · ${blIstekla ? 'Neaktivna' : 'Aktivna'}`
+                          : aktivnaTabela === 'zalbe'
+                            ? `${Number(row.nivo) === 3 ? '3. nivo' : Number(row.nivo) === 2 ? '2. nivo' : '1. nivo'} · ${String(row.telefon || '')}${row.salon_naziv ? ` · ${String(row.salon_naziv)}` : ''}`
+                            : String(row.id).slice(0, 8) + '…'
                       }
                     </div>
                   </button>
@@ -332,9 +447,105 @@ export default function AdminPage() {
               <>
                 <div style={cardStyle}>
                   <h3 style={{ fontSize: '15px', fontWeight: 500, marginBottom: '16px' }}>
-                    {forma.id ? `Pretplata: ${forma.salon_naziv || forma.id}` : 'Novi unos'}
+                    {aktivnaTabela === 'zalbe'
+                      ? `Žalba kupca: ${forma.ime || forma.telefon || forma.id}`
+                      : forma.id
+                        ? `Detalji: ${forma.salon_naziv || forma.naziv || forma.ime || forma.id}`
+                        : 'Novi unos'}
                   </h3>
-                  {aktivnaTabela === 'pretplate' && forma.id ? (
+                  {aktivnaTabela === 'zalbe' && forma.id ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: '14px' }}>
+                        <div>
+                          <label style={labelStyle}>KUPAC</label>
+                          <input style={{ ...inputStyle, opacity: 0.7 }} value={forma.ime || '—'} readOnly />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>TELEFON</label>
+                          <input style={{ ...inputStyle, opacity: 0.7 }} value={forma.telefon || '—'} readOnly />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>EMAIL</label>
+                          <input style={{ ...inputStyle, opacity: 0.7 }} value={forma.email || '—'} readOnly />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>SALON</label>
+                          <input style={{ ...inputStyle, opacity: 0.7 }} value={forma.salon_naziv || forma.salon_id || '—'} readOnly />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>NIVO BLOKADE</label>
+                          <input
+                            style={{ ...inputStyle, opacity: 0.85 }}
+                            value={forma.nivo === '3' ? '3. nivo (Trajna blokada)' : forma.nivo === '2' ? '2. nivo (1 mjesec)' : '1. nivo (7 dana)'}
+                            readOnly
+                          />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>STATUS ŽALBE</label>
+                          <span style={{
+                            display: 'inline-block', padding: '6px 12px', borderRadius: '8px', fontSize: '13px', fontWeight: 600,
+                            background: forma.status === 'odobrena' ? 'rgba(50,200,100,.15)' : forma.status === 'odbijena' ? 'rgba(220,50,50,.15)' : 'rgba(212,175,55,.12)',
+                            border: `0.5px solid ${forma.status === 'odobrena' ? 'rgba(50,200,100,.3)' : forma.status === 'odbijena' ? 'rgba(220,50,50,.3)' : goldBorder}`,
+                            color: forma.status === 'odobrena' ? '#4caf81' : forma.status === 'odbijena' ? '#ff6b6b' : gold,
+                          }}>{forma.status || 'na_cekanju'}</span>
+                        </div>
+                      </div>
+                      <div>
+                        <label style={labelStyle}>RAZLOG BLOKADE</label>
+                        <input style={{ ...inputStyle, opacity: 0.75 }} value={forma.razlog_blokade || '—'} readOnly />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>TEKST ŽALBE KUPCA</label>
+                        <textarea style={{ ...inputStyle, height: '96px', resize: 'none', opacity: 0.9 }} value={forma.razlog_zalbe || ''} readOnly />
+                      </div>
+                      <div>
+                        <label style={labelStyle}>ADMIN NAPOMENA (opciono — prikazuje se kupcu ako se žalba odbije)</label>
+                        <textarea
+                          style={{ ...inputStyle, height: '72px', resize: 'none' }}
+                          value={forma.admin_napomena || ''}
+                          onChange={e => setForma({ ...forma, admin_napomena: e.target.value })}
+                          placeholder="Unesite obrazloženje odluke..."
+                        />
+                      </div>
+                      <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '4px' }}>
+                        <button
+                          type="button"
+                          disabled={cuvanje}
+                          onClick={() => void obradiZalbu('odobri')}
+                          style={{
+                            flex: 1, padding: '13px 16px', borderRadius: '12px', border: 'none',
+                            background: 'linear-gradient(135deg,#4caf81,#2e8b57)', color: '#0a0a0a',
+                            fontSize: '13px', fontWeight: 700, cursor: cuvanje ? 'wait' : 'pointer', fontFamily: 'sans-serif',
+                          }}
+                        >
+                          Odobri žalbu i obriši blokadu ✓
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cuvanje}
+                          onClick={() => void obradiZalbu('odbij')}
+                          style={{
+                            padding: '13px 18px', borderRadius: '12px', border: '0.5px solid rgba(212,175,55,.4)',
+                            background: 'rgba(212,175,55,.1)', color: gold,
+                            fontSize: '13px', fontWeight: 600, cursor: cuvanje ? 'wait' : 'pointer', fontFamily: 'sans-serif',
+                          }}
+                        >
+                          Odbij žalbu
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void obrisi(forma.id)}
+                          style={{
+                            padding: '13px 18px', borderRadius: '12px', border: '0.5px solid rgba(220,80,50,.4)',
+                            background: 'rgba(220,80,50,.1)', color: '#e07a7a',
+                            fontSize: '13px', fontWeight: 600, cursor: 'pointer', fontFamily: 'sans-serif',
+                          }}
+                        >
+                          Obriši
+                        </button>
+                      </div>
+                    </div>
+                  ) : aktivnaTabela === 'pretplate' && forma.id ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: '14px' }}>
                         <div>
@@ -389,7 +600,7 @@ export default function AdminPage() {
                     {fields.filter(f => !ignoreFields.has(f)).map(f => {
                       const isColor = f.startsWith('boja_')
                       const isBool = f === 'aktivan'
-                      const isId = f === 'id'
+                      const isId = f === 'id' || f === 'salon_naziv'
                       const isTime = f.includes('radno_') || f.includes('_od') || f.includes('_do')
                       const isLarge = f === 'opis' || f === 'napomena'
 
@@ -507,10 +718,25 @@ export default function AdminPage() {
                       <span style={{ padding: '8px 14px', borderRadius: '8px', color: forma.boja_font || '#f5f0e8', fontSize: '13px' }}>Primjer teksta</span>
                     </div>
                   )}
+                  {aktivnaTabela === 'kupci_crna_lista' && forma.id && (
+                    <div style={{ marginTop: '14px', padding: '12px 14px', borderRadius: '10px', background: 'rgba(212,175,55,.06)', border: `0.5px solid ${goldBorder}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <div style={{ fontSize: '12px', color: muted }}>
+                        Nivo: <strong style={{ color: text }}>{forma.nivo === '3' ? '3. nivo (Trajna blokada)' : forma.nivo === '2' ? '2. nivo (1 mjesec)' : '1. nivo (7 dana)'}</strong>
+                        {forma.blocked_until ? ` · Ističe: ${new Date(forma.blocked_until).toLocaleString('sr')}` : ''}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void promijeniTabelu('zalbe')}
+                        style={{ background: 'transparent', border: `0.5px solid ${goldBorder}`, color: gold, padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontFamily: 'sans-serif' }}
+                      >
+                        Otvori prigovore / žalbe{pendingZalbeCount > 0 ? ` (${pendingZalbeCount})` : ''}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                {aktivnaTabela !== 'pretplate' && (
-                <div style={{ display: 'flex', gap: '10px' }}>
+                {aktivnaTabela !== 'pretplate' && aktivnaTabela !== 'zalbe' && (
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
                   <button onClick={sacuvaj} disabled={cuvanje}
                     style={{
                       flex: 1, padding: '14px', borderRadius: '12px', border: 'none',
@@ -525,7 +751,7 @@ export default function AdminPage() {
                         background: 'rgba(220,80,50,.1)', color: '#e07a7a', fontSize: '14px', fontWeight: 600,
                         cursor: 'pointer', fontFamily: 'sans-serif',
                       }}
-                    >Obriši</button>
+                    >{aktivnaTabela === 'kupci_crna_lista' ? 'Ukloni blokadu (Obriši)' : 'Obriši'}</button>
                   )}
                 </div>
                 )}

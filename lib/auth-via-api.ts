@@ -3,6 +3,8 @@
 import { supabase } from '@/lib/supabase'
 import type { AppRole } from '@/lib/user-role'
 
+import type { AppealSummary, BlacklistStatus } from '@/lib/blacklist'
+
 export type AuthPasswordAction = 'signin' | 'signup'
 
 export type AuthPasswordSignupOptions = {
@@ -15,6 +17,15 @@ export type AuthPasswordSignupOptions = {
   auth_context?: 'customer' | 'salon'
 }
 
+export type AuthPasswordResult = {
+  error: string | null
+  userId: string | null
+  serverReturnedSession: boolean
+  blacklist_status?: BlacklistStatus | null
+  appeal_token?: string | null
+  latest_appeal?: AppealSummary | null
+}
+
 /**
  * Auth preko /api/auth/password (server → Supabase), zatim setSession u pregledniku.
  */
@@ -23,7 +34,7 @@ export async function authPasswordViaApi(
   email: string,
   password: string,
   signupOptions?: AuthPasswordSignupOptions,
-): Promise<{ error: string | null; userId: string | null; serverReturnedSession: boolean }> {
+): Promise<AuthPasswordResult> {
   let res: Response
   try {
     const body: Record<string, unknown> = { action, email, password }
@@ -48,6 +59,9 @@ export async function authPasswordViaApi(
 
   const json = (await res.json()) as {
     error?: string
+    blacklist_status?: BlacklistStatus | null
+    appeal_token?: string | null
+    latest_appeal?: AppealSummary | null
     session?: {
       access_token: string
       refresh_token: string
@@ -56,7 +70,14 @@ export async function authPasswordViaApi(
   }
 
   if (!res.ok) {
-    return { error: json.error || `Greška ${res.status}`, userId: null, serverReturnedSession: false }
+    return {
+      error: json.error || `Greška ${res.status}`,
+      userId: null,
+      serverReturnedSession: false,
+      blacklist_status: json.blacklist_status ?? null,
+      appeal_token: json.appeal_token ?? null,
+      latest_appeal: json.latest_appeal ?? null,
+    }
   }
 
   const serverReturnedSession = Boolean(json.session)

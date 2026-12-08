@@ -7,6 +7,8 @@ import { authPasswordViaApi } from '@/lib/auth-via-api'
 import { getSafeNextPath } from '@/lib/safe-next-path'
 import { formatAuthError } from '@/lib/format-auth-error'
 import { waitForClientSession } from '@/lib/wait-client-session'
+import type { AppealSummary, BlacklistStatus } from '@/lib/blacklist'
+import BlacklistAppealCard from '@/components/blacklist-appeal-card'
 
 function KupacPrijavaForm() {
   const router = useRouter()
@@ -16,6 +18,11 @@ function KupacPrijavaForm() {
   const [loading, setLoading] = useState(false)
   const [greska, setGreska] = useState('')
   const [forma, setForma] = useState({ email: '', lozinka: '' })
+  const [blockedInfo, setBlockedInfo] = useState<{
+    blacklistStatus: BlacklistStatus
+    appealToken: string | null
+    latestAppeal: AppealSummary | null
+  } | null>(null)
 
   const handleLogin = async () => {
     if (!forma.email.trim() || !forma.lozinka) {
@@ -24,10 +31,18 @@ function KupacPrijavaForm() {
     }
     setLoading(true)
     setGreska('')
+    setBlockedInfo(null)
     const r = await authPasswordViaApi('signin', forma.email.trim(), forma.lozinka, {
       auth_context: 'customer',
     })
     if (r.error) {
+      if (r.blacklist_status?.blocked) {
+        setBlockedInfo({
+          blacklistStatus: r.blacklist_status,
+          appealToken: r.appeal_token ?? null,
+          latestAppeal: r.latest_appeal ?? null,
+        })
+      }
       setGreska(formatAuthError(r.error))
       setLoading(false)
       return
@@ -47,7 +62,7 @@ function KupacPrijavaForm() {
       className="kupac-auth-card"
       style={{
         width: '100%',
-        maxWidth: 440,
+        maxWidth: 480,
         background: '#111',
         border: '0.5px solid rgba(212,175,55,.2)',
         borderRadius: 24,
@@ -139,6 +154,17 @@ function KupacPrijavaForm() {
           <span aria-hidden="true">⚠️ </span>{greska}
         </div>
       )}
+
+      {blockedInfo ? (
+        <BlacklistAppealCard
+          blacklistStatus={blockedInfo.blacklistStatus}
+          latestAppeal={blockedInfo.latestAppeal}
+          appealToken={blockedInfo.appealToken}
+          onAppealSubmitted={(appeal) =>
+            setBlockedInfo((prev) => (prev ? { ...prev, latestAppeal: appeal } : prev))
+          }
+        />
+      ) : null}
 
       <button
         type="button"

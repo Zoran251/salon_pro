@@ -4,6 +4,13 @@ import { getPublicSupabaseEnv } from '@/lib/env-supabase'
 import { APP_ROLE_KEY } from '@/lib/user-role'
 import { rateLimitByIp } from '@/lib/rate-limit'
 import { setAuthCookies } from '@/lib/auth-cookies'
+import { getServerSupabaseClient } from '@/lib/server-supabase'
+import {
+  buildBlockedCustomerMessage,
+  fetchLatestAppeal,
+  resolveActiveBlacklistStatus,
+  signAppealToken,
+} from '@/lib/blacklist'
 
 /**
  * Prijava / registracija preko servera → preglednik ne mora direktno zvati *.supabase.co
@@ -50,17 +57,48 @@ export async function POST(request: Request) {
       }
 
       if (authContext === 'customer' && data.user?.id) {
-        const { data: blocked, error: rpcErr } = await supabase.rpc('je_auth_blokiran', {
-          p_uid: data.user.id,
-        })
-        if (!rpcErr && blocked === true) {
-          return NextResponse.json(
-            {
-              error:
-                'Pristup je blokiran: vaš nalog je na crnoj listi. Ne možete se prijaviti kao kupac. Za pitanja kontaktirajte salon.',
-            },
-            { status: 403 },
-          )
+        const srv = getServerSupabaseClient()
+        if (srv) {
+          const blStatus = await resolveActiveBlacklistStatus(srv, { authUserId: data.user.id })
+          if (blStatus.blocked) {
+            const latestAppeal = await fetchLatestAppeal(srv, {
+              blacklistId: blStatus.blacklist_id,
+              authUserId: data.user.id,
+              telefon: blStatus.telefon,
+            })
+            const appealToken = signAppealToken({
+              uid: data.user.id,
+              blacklist_id: blStatus.blacklist_id ?? null,
+              telefon: blStatus.telefon || '',
+              ime: blStatus.ime ?? null,
+              email: data.user.email || email,
+              salon_id: blStatus.salon_id ?? null,
+              nivo: blStatus.nivo ?? 1,
+              razlog_blokade: blStatus.razlog ?? null,
+            })
+            return NextResponse.json(
+              {
+                error: buildBlockedCustomerMessage(blStatus),
+                blacklist_status: blStatus,
+                appeal_token: appealToken,
+                latest_appeal: latestAppeal,
+              },
+              { status: 403 },
+            )
+          }
+        } else {
+          const { data: blocked, error: rpcErr } = await supabase.rpc('je_auth_blokiran', {
+            p_uid: data.user.id,
+          })
+          if (!rpcErr && blocked === true) {
+            return NextResponse.json(
+              {
+                error:
+                  'Pristup je blokiran: vaš nalog je na crnoj listi. Ne možete se prijaviti kao kupac. Za pitanja kontaktirajte administratora.',
+              },
+              { status: 403 },
+            )
+          }
         }
       }
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSupabaseClient } from '@/lib/server-supabase'
+import { parseTimeToMinutes } from '@/lib/zaposleni-schedule'
 
 export const dynamic = 'force-dynamic'
 
@@ -51,6 +52,42 @@ export async function GET(request: NextRequest) {
   const zatvorenoMin = dh * 60 + (dm || 0)
   if (zatvorenoMin <= otvorenoMin) return NextResponse.json({ available: [] })
 
+  let effectiveOpenMin = otvorenoMin
+  let effectiveCloseMin = zatvorenoMin
+  let breakOdMin: number | null = null
+  let breakDoMin: number | null = null
+
+  if (zaposleni_id) {
+    const { data: emp, error: empErr } = await (supabase
+      .from('zaposleni')
+      .select('id, aktivan, smjena_od, smjena_do, pauza_od, pauza_do')
+      .eq('id', zaposleni_id)
+      .eq('salon_id', salon_id)
+      .maybeSingle() as any)
+
+    if (!empErr && emp) {
+      if (emp.aktivan === false) {
+        return NextResponse.json({ available: [] })
+      }
+      const sOd = parseTimeToMinutes(emp.smjena_od)
+      const sDo = parseTimeToMinutes(emp.smjena_do)
+      if (sOd !== null && sDo !== null) {
+        if (sDo <= sOd) return NextResponse.json({ available: [] })
+        effectiveOpenMin = Math.max(effectiveOpenMin, sOd)
+        effectiveCloseMin = Math.min(effectiveCloseMin, sDo)
+        if (effectiveCloseMin <= effectiveOpenMin) {
+          return NextResponse.json({ available: [] })
+        }
+      }
+      const pOd = parseTimeToMinutes(emp.pauza_od)
+      const pDo = parseTimeToMinutes(emp.pauza_do)
+      if (pOd !== null && pDo !== null && pDo > pOd) {
+        breakOdMin = pOd
+        breakDoMin = pDo
+      }
+    }
+  }
+
   let trajanje = 30
   if (usluga_id) {
     const { data: usluga } = await supabase
@@ -94,6 +131,11 @@ export async function GET(request: NextRequest) {
   const fmtTime = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: 'numeric', hourCycle: 'h23', timeZone: 'Europe/Belgrade' })
 
   const bookedMinutes = new Set<number>()
+  if (breakOdMin !== null && breakDoMin !== null) {
+    for (let mm = breakOdMin; mm < breakDoMin; mm++) {
+      bookedMinutes.add(mm)
+    }
+  }
   if (appointments) {
     for (const apt of appointments) {
       const d = new Date(apt.datum_vrijeme)
@@ -107,7 +149,12 @@ export async function GET(request: NextRequest) {
   }
 
   const available: string[] = []
-  for (let m = otvorenoMin; m + trajanje <= zatvorenoMin; m += trajanje) {
+  let m = effectiveOpenMin
+  while (m + trajanje <= effectiveCloseMin) {
+    if (breakOdMin !== null && breakDoMin !== null && m < breakDoMin && m + trajanje > breakOdMin) {
+      m = breakDoMin
+      continue
+    }
     let preklapaSe = false
     for (let offset = 0; offset < trajanje; offset++) {
       if (bookedMinutes.has(m + offset)) {
@@ -120,6 +167,7 @@ export async function GET(request: NextRequest) {
       const min = m % 60
       available.push(`${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`)
     }
+    m += trajanje
   }
 
   return NextResponse.json({ available })

@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server'
 import { getPublicSupabaseEnv } from '@/lib/env-supabase'
 import { ensureSalonClientForCustomer } from '@/lib/ensure-customer-salon-client'
 import { SUPABASE_PUBLIC_ENV_MISSING } from '@/lib/supabase-service-role-hint'
+import { getServerSupabaseClient } from '@/lib/server-supabase'
+import { fetchLatestAppeal, resolveActiveBlacklistStatus } from '@/lib/blacklist'
 
 function getAnonClient() {
   const { url: supabaseUrl, anonKey: supabaseAnonKey, ok } = getPublicSupabaseEnv()
@@ -89,14 +91,37 @@ export async function GET(request: Request) {
     }
     const clientData = ensured.client
 
-    const appointmentsResult = await userClient
-      .from('termini')
-      .select('id, datum_vrijeme, status, ime_klijenta, telefon_klijenta, usluga_id, zaposleni_id, napomena, usluge(naziv), zaposleni(ime, foto_url)')
-      .eq('salon_id', salonId)
+    const includeAllNotifications = searchParams.get('notifications') === 'all'
+    let notifQuery = userClient
+      .from('notifications')
+      .select('id, title, body, tip, created_at, read_at, appointment_id')
       .eq('client_id', clientData.id)
-      .order('datum_vrijeme', { ascending: false })
-    let appointments = appointmentsResult.data as AppointmentRow[] | null
-    let appointmentsError = appointmentsResult.error
+      .order('created_at', { ascending: false })
+    if (!includeAllNotifications) {
+      notifQuery = notifQuery.limit(30)
+    }
+
+    const [appointmentsInitial, loyaltyResult, notifResult, blacklistResult] = await Promise.all([
+      userClient
+        .from('termini')
+        .select('id, datum_vrijeme, status, ime_klijenta, telefon_klijenta, usluga_id, zaposleni_id, napomena, usluge(naziv), zaposleni(ime, foto_url)')
+        .eq('salon_id', salonId)
+        .eq('client_id', clientData.id)
+        .order('datum_vrijeme', { ascending: false }),
+      userClient
+        .from('loyalty_accounts')
+        .select('visits_count, progress_percent, reward_ready')
+        .eq('salon_id', salonId)
+        .eq('client_id', clientData.id)
+        .maybeSingle(),
+      notifQuery,
+      userClient.rpc('je_auth_blokiran', {
+        p_uid: userData.user.id,
+      }),
+    ])
+
+    let appointments = appointmentsInitial.data as AppointmentRow[] | null
+    let appointmentsError = appointmentsInitial.error
 
     if (appointmentsError && /zaposleni_id|zaposleni|schema cache/i.test(appointmentsError.message)) {
       const retry = await userClient
@@ -111,13 +136,7 @@ export async function GET(request: Request) {
 
     if (appointmentsError) return NextResponse.json({ error: appointmentsError.message }, { status: 500 })
 
-    const { data: loyaltyData, error: loyaltyError } = await userClient
-      .from('loyalty_accounts')
-      .select('visits_count, progress_percent, reward_ready')
-      .eq('salon_id', salonId)
-      .eq('client_id', clientData.id)
-      .maybeSingle()
-
+    const { data: loyaltyData, error: loyaltyError } = loyaltyResult
     const loyaltyMissing =
       loyaltyError &&
       /loyalty_accounts|schema cache|does not exist/i.test(loyaltyError.message)
@@ -125,17 +144,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: loyaltyError.message }, { status: 500 })
     }
 
-    const includeAllNotifications = searchParams.get('notifications') === 'all'
-    let notifQuery = userClient
-      .from('notifications')
-      .select('id, title, body, tip, created_at, read_at, appointment_id')
-      .eq('client_id', clientData.id)
-      .order('created_at', { ascending: false })
-    if (!includeAllNotifications) {
-      notifQuery = notifQuery.limit(30)
-    }
-    const { data: notifRows, error: notifErr } = await notifQuery
-
+    const { data: notifRows, error: notifErr } = notifResult
     if (notifErr) return NextResponse.json({ error: notifErr.message }, { status: 500 })
 
     const allAppointments = (appointments || []).map((appointment) => ({
@@ -149,15 +158,34 @@ export async function GET(request: Request) {
       cekaju: allAppointments.filter((a) => a.status !== 'potvrđen' && a.status !== 'otkazan').length,
     }
 
-    const { data: bookingBlocked, error: blErr } = await userClient.rpc('je_auth_blokiran', {
-      p_uid: userData.user.id,
-    })
-    const booking_blocked = !blErr && bookingBlocked === true
+    const { data: bookingBlocked, error: blErr } = blacklistResult
+    let booking_blocked = !blErr && bookingBlocked === true
+    let blacklist_status = null
+    let latest_appeal = null
+
+    const srv = getServerSupabaseClient()
+    if (srv) {
+      const resolved = await resolveActiveBlacklistStatus(srv, {
+        authUserId: userData.user.id,
+        telefon: clientData.telefon,
+      })
+      booking_blocked = resolved.blocked
+      if (resolved.blocked) {
+        blacklist_status = resolved
+        latest_appeal = await fetchLatestAppeal(srv, {
+          blacklistId: resolved.blacklist_id,
+          authUserId: userData.user.id,
+          telefon: resolved.telefon || clientData.telefon,
+        })
+      }
+    }
 
     return NextResponse.json({
       client: clientData,
       stats,
       booking_blocked,
+      blacklist_status,
+      latest_appeal,
       loyalty:
         loyaltyData && !loyaltyError
           ? loyaltyData

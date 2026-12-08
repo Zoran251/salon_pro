@@ -1,5 +1,6 @@
 'use client'
 import React, { useState, useEffect, useMemo, useRef } from 'react'
+import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
@@ -10,57 +11,41 @@ import { isPlatformAdminEmail } from '@/lib/platform-admin'
 import { DEFAULT_BRAND_COLORS } from '@/lib/hex-color'
 import { getPublicSiteBase } from '@/lib/public-site-url'
 import {
-  GODISNJA_CIJENA_EUR,
-  GODISNJA_CIJENA_SA_REF_EUR,
-  PREPORUKE_ZA_POPUST,
-  godisnjaCijenaZaBrojPreporuka,
-} from '@/lib/salon-referral'
-import type { Database } from '@/lib/supabase'
-import {
   datumKljucBelgrad,
   formatDatumBelgrad,
   formatDateLabelBelgrade,
   formatVremeBelgrad,
 } from '@/lib/termin-belgrade-vreme'
 import { fileToUslugaSlikaDataUrl } from '@/lib/usluga-slika'
+import { formatEmployeeScheduleBadges, normalizeTimeHHMM, validateEmployeeSchedule } from '@/lib/zaposleni-schedule'
+import type {
+  AnalitikaPeriod,
+  CrnaListaRow,
+  DashboardStyles,
+  LagerRow,
+  LojalnostForm,
+  NovaUslugaLagerItem,
+  RashodRow,
+  RecenzijaRow,
+  SalonNotification,
+  SalonRow,
+  SalonSlikaRow,
+  TerminFilter,
+  TerminRow,
+  UslugaLagerConsumption,
+  UslugaRow,
+  ZaposleniRow,
+} from './types'
 
-type SalonRow = Database['public']['Tables']['saloni']['Row']
-type UslugaRow = Database['public']['Tables']['usluge']['Row']
-type LagerRow = Database['public']['Tables']['lager']['Row']
-type TerminRow = Database['public']['Tables']['termini']['Row'] & {
-  usluge?: { naziv: string | null } | null
-}
-type CrnaListaRow = Database['public']['Tables']['kupci_crna_lista']['Row']
-type LojalnostRow = Database['public']['Tables']['lojalnost']['Row']
-type ZaposleniRow = Database['public']['Tables']['zaposleni']['Row']
-type LojalnostForm = Pick<LojalnostRow, 'aktivan' | 'tip' | 'svaki_koji' | 'vrijednost'> &
-  Partial<Pick<LojalnostRow, 'id' | 'salon_id' | 'created_at'>>
-type UslugaLagerConsumption = {
-  id: string
-  usluga_id: string
-  lager_id: string
-  kolicina: number
-  lager?: {
-    naziv: string | null
-    jedinica: string | null
-  } | null
-}
-type NovaUslugaLagerItem = {
-  lager_id: string
-  kolicina: string
-}
-type SalonNotification = {
-  id: string
-  title: string
-  body: string
-  created_at: string
-  appointment_id: string | null
-  read_at: string | null
-  tip?: string | null
-}
-type RashodRow = Database['public']['Tables']['rashodi']['Row']
-type AnalitikaPeriod = 'danas' | 'sedmica' | 'mesec' | 'godina' | 'svi'
-type TerminFilter = 'danas' | 'datum' | 'buduci' | 'prosli' | 'svi'
+const TabFallback = () => (
+  <p style={{ fontSize: '13px', color: 'rgba(245,240,232,.45)' }}>Učitavanje…</p>
+)
+
+const AnalitikaTab = dynamic(() => import('./components/analitika-tab'), { loading: TabFallback })
+const LagerTab = dynamic(() => import('./components/lager-tab'), { loading: TabFallback })
+const RecenzijeTab = dynamic(() => import('./components/recenzije-tab'), { loading: TabFallback })
+const LojalnostTab = dynamic(() => import('./components/lojalnost-tab'), { loading: TabFallback })
+const StranicaTab = dynamic(() => import('./components/stranica-tab'), { loading: TabFallback })
 type ProfilForm = {
   naziv: string
   opis: string
@@ -139,21 +124,6 @@ function formatSalonTipZaPrikaz(tip: string | null | undefined): string {
     .join(' · ')
 }
 
-function klijentGrupacijaKljuc(t: TerminRow): string {
-  const cid = t.client_id
-  if (cid) return `c:${cid}`
-  const tel = (t.telefon_klijenta || '').replace(/\D/g, '')
-  return `t:${tel}|${(t.ime_klijenta || '').trim().toLowerCase()}`
-}
-
-const ANALITIKA_BEZ_ZAPOSLENOG = '__bez_zaposlenog__'
-
-function prometTerminaUSalonu(t: TerminRow, uslugeMap: Map<string, UslugaRow>): number {
-  if (!t.usluga_id) return 0
-  const u = uslugeMap.get(t.usluga_id)
-  return u ? Number(u.cijena) : 0
-}
-
 function employeeInitials(name: string | null | undefined): string {
   const parts = (name || '')
     .trim()
@@ -194,6 +164,7 @@ export default function Dashboard() {
   const [crnaRučnoIme, setCrnaRučnoIme] = useState('')
   const [crnaRučnoLoading, setCrnaRučnoLoading] = useState(false)
   const [crnaRučnoGreska, setCrnaRučnoGreska] = useState('')
+  const [crnaUkloniLoadingId, setCrnaUkloniLoadingId] = useState<string | null>(null)
   const [lojalnost, setLojalnost] = useState<LojalnostForm>(defaultLojalnost)
   const [resolvedSlug, setResolvedSlug] = useState('')
   const [qrDataUrl, setQrDataUrl] = useState('')
@@ -235,10 +206,10 @@ export default function Dashboard() {
   const [searchUsluge, setSearchUsluge] = useState('')
   const [searchLager, setSearchLager] = useState('')
   const [searchZaposleni, setSearchZaposleni] = useState('')
-  const [salonSlike, setSalonSlike] = useState<{ id: string; url: string; opis: string; redoslijed: number }[]>([])
-  const [slikeLoading, setSlikeLoading] = useState(true)
-  const [recenzije, setRecenzije] = useState<{ id: string; client_id: string; ocjena: number; komentar: string; odgovor: string; odgovor_created_at: string | null; created_at: string; salon_clients: { ime: string } | null }[]>([])
+  const [salonSlike, setSalonSlike] = useState<SalonSlikaRow[]>([])
+  const [recenzije, setRecenzije] = useState<RecenzijaRow[]>([])
   const [recenzijeLoading, setRecenzijeLoading] = useState(true)
+  const qrGeneratedForSlugRef = useRef('')
   const [recenzijaOdgovorId, setRecenzijaOdgovorId] = useState<string | null>(null)
   const [recenzijaOdgovorText, setRecenzijaOdgovorText] = useState('')
   const [referalKopiran, setReferalKopiran] = useState(false)
@@ -259,8 +230,27 @@ export default function Dashboard() {
     boja_font: DEFAULT_BRAND_COLORS.font,
   })
   const [zaposleni, setZaposleni] = useState<ZaposleniRow[]>([])
-  const [noviZaposleni, setNoviZaposleni] = useState({ ime: '', uloga: '', foto_url: '' })
+  const [noviZaposleni, setNoviZaposleni] = useState({
+    ime: '',
+    uloga: '',
+    foto_url: '',
+    smjena_od: '',
+    smjena_do: '',
+    pauza_od: '',
+    pauza_do: '',
+  })
   const [showNoviZaposleni, setShowNoviZaposleni] = useState(false)
+  const [editingZaposleniId, setEditingZaposleniId] = useState<string | null>(null)
+  const [editZaposleni, setEditZaposleni] = useState({
+    ime: '',
+    uloga: '',
+    foto_url: '',
+    smjena_od: '',
+    smjena_do: '',
+    pauza_od: '',
+    pauza_do: '',
+  })
+  const [zaposleniSaving, setZaposleniSaving] = useState(false)
   const [zaposleniGreska, setZaposleniGreska] = useState('')
   const [nalogEmail, setNalogEmail] = useState('')
   const [showPasswordModal, setShowPasswordModal] = useState(false)
@@ -357,11 +347,15 @@ export default function Dashboard() {
     let cancelled = false
     let loaded = false
 
-    const loadDashboard = async (userId: string) => {
+    const loadDashboard = async (sessionUser: {
+      id: string
+      email?: string | null
+      user_metadata?: Record<string, unknown>
+    }) => {
       if (cancelled || loaded) return
       loaded = true
       setAutentifikovan(true)
-      await ucitajPodatke(userId)
+      await ucitajPodatke(sessionUser)
 
       ;(async () => {
         try {
@@ -374,7 +368,7 @@ export default function Dashboard() {
             if (sub) {
               const { data: { session } } = await supabase.auth.getSession()
               if (session?.access_token) {
-                await sendSubscriptionToServer(sub, session.access_token, userId)
+                await sendSubscriptionToServer(sub, session.access_token, sessionUser.id)
               }
             }
           }
@@ -400,7 +394,7 @@ export default function Dashboard() {
           event === 'SIGNED_IN' ||
           event === 'TOKEN_REFRESHED')
       ) {
-        void loadDashboard(session.user.id)
+        void loadDashboard(session.user)
       }
     })
 
@@ -409,7 +403,7 @@ export default function Dashboard() {
         const session = await waitForClientSession()
         if (cancelled || loaded) return
         if (session?.user) {
-          await loadDashboard(session.user.id)
+          await loadDashboard(session.user)
         } else {
           router.push('/login')
         }
@@ -426,7 +420,15 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- jednokratan auth bootstrap; ucitajPodatke je definisan ispod i ne sme u dependency
   }, [router])
 
-  const ucitajPodatke = async (userId: string) => {
+  const ucitajPodatke = async (sessionUser: {
+    id: string
+    email?: string | null
+    user_metadata?: Record<string, unknown>
+  }) => {
+    const userId = sessionUser.id
+    let userEmail = sessionUser.email ?? null
+    if (userEmail) setNalogEmail(userEmail)
+
     try {
       setUcitavanje(true)
 
@@ -438,24 +440,28 @@ export default function Dashboard() {
         .single()
 
       if (salonError || !salonData) {
-        console.error('Salon nije pronađen po ID-u:', salonError)
-        const { data: userData } = await supabase.auth.getUser()
-        if (userData.user?.email) setNalogEmail(userData.user.email)
-        if (userData.user?.email) {
+        let userMetaTarget: { user_metadata?: Record<string, unknown> } = sessionUser
+        if (!userEmail) {
+          const { data: userData } = await supabase.auth.getUser()
+          userEmail = userData.user?.email ?? null
+          if (userData.user) userMetaTarget = userData.user
+          if (userEmail) setNalogEmail(userEmail)
+        }
+
+        if (userEmail) {
           const { data: salonByEmail } = await supabase
             .from('saloni')
             .select('*')
-            .eq('email', userData.user.email)
+            .eq('email', userEmail)
             .maybeSingle()
           if (salonByEmail) {
             salonData = salonByEmail
-            console.log('Salon pronađen po emailu:', salonByEmail.naziv)
           } else {
-            if (isPlatformAdminEmail(userData.user?.email)) {
+            if (isPlatformAdminEmail(userEmail)) {
               router.replace('/admin')
               return
             }
-            const role = getAppRole(userData.user)
+            const role = getAppRole(userMetaTarget)
             if (role === 'customer') {
               router.replace('/')
               return
@@ -476,22 +482,17 @@ export default function Dashboard() {
         const pathSlug = landingPage.split('/salon/')[1]?.split('?')[0] || ''
         workingSlug = buildSalonSlug(pathSlug) || fallbackSalonSlug(salonData.naziv || salonId)
 
-        const { error: slugUpdateError } = await supabase
+        void supabase
           .from('saloni')
           .update({ slug: workingSlug })
           .eq('id', salonId)
-
-        if (slugUpdateError) {
-          console.error('Greška pri automatskom popravku sluga:', slugUpdateError)
-        } else {
-          console.log('Slug automatski popravljen:', workingSlug)
-        }
+          .then(({ error: slugUpdateError }) => {
+            if (slugUpdateError) {
+              console.error('Greška pri automatskom popravku sluga:', slugUpdateError)
+            }
+          })
       }
 
-      const { data: { user: currentUser } } = await supabase.auth.getUser()
-      if (currentUser?.email) setNalogEmail(currentUser.email)
-
-      console.log('Salon učitan:', salonData.naziv)
       setResolvedSlug(workingSlug)
       setSalon(salonData)
       setProfil({
@@ -517,65 +518,107 @@ export default function Dashboard() {
         boja_font: salonData.boja_font || DEFAULT_BRAND_COLORS.font,
       })
 
-      // Učitaj usluge
-      const { data: uslugeData, error: uslugeErr } = await supabase
-        .from('usluge')
-        .select('*')
-        .eq('salon_id', salonId)
-        .order('created_at', { ascending: true })
+      // Pokreni oba paralelna batch-a istovremeno: prioritetni odblokira UI, sekundarni puni analitiku/recenzije/galeriju
+      const priorityPromise = Promise.allSettled([
+        supabase.from('usluge').select('*').eq('salon_id', salonId).order('created_at', { ascending: true }),
+        supabase.from('zaposleni').select('*').eq('salon_id', salonId).order('created_at', { ascending: true }),
+        supabase.from('lager').select('*').eq('salon_id', salonId).order('created_at', { ascending: true }),
+        supabase.from('usluga_lager_potrosnja').select('id, usluga_id, lager_id, kolicina').eq('salon_id', salonId).order('created_at', { ascending: true }),
+        supabase.from('termini').select('*').eq('salon_id', salonId).order('datum_vrijeme', { ascending: true }),
+        supabase.from('salon_notifications').select('id, title, body, created_at, appointment_id, read_at, tip').eq('salon_id', salonId).is('read_at', null).order('created_at', { ascending: false }).limit(50),
+        supabase.from('lojalnost').select('*').eq('salon_id', salonId).maybeSingle(),
+      ])
 
-      if (uslugeErr) {
-        console.error('[dashboard] Usluge:', uslugeErr.message, uslugeErr)
+      const secondaryPromise = Promise.allSettled([
+        supabase
+          .from('kupci_crna_lista')
+          .select('*, saloni ( naziv )')
+          .eq('salon_id', salonId)
+          .order('created_at', { ascending: false }),
+        supabase.from('rashodi').select('*').eq('salon_id', salonId).order('datum', { ascending: false }),
+        supabase.from('saloni').select('naziv, created_at').eq('preporucio_salon_id', salonId).order('created_at', { ascending: true }),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- tabela nije u generisanim Database tipovima
+        (supabase.from('salon_slike') as any).select('id, url, opis, redoslijed').eq('salon_id', salonId).order('redoslijed', { ascending: true }).order('created_at', { ascending: true }),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- tabela nije u generisanim Database tipovima
+        (supabase.from('recenzije') as any).select('id, client_id, ocjena, komentar, odgovor, odgovor_created_at, created_at, salon_clients ( ime )').eq('salon_id', salonId).order('created_at', { ascending: false }),
+      ])
+
+      void secondaryPromise
+        .then(([crnaRes, rashodiRes, prefRes, slikeRes, recRes]) => {
+          if (crnaRes.status === 'fulfilled' && !crnaRes.value.error) {
+            const nowMs = Date.now()
+            const aktivni = (crnaRes.value.data || []).filter(
+              (r) => r.aktivan !== false && (!r.blocked_until || new Date(r.blocked_until).getTime() > nowMs),
+            )
+            setCrnaLista(aktivni)
+          }
+          if (rashodiRes.status === 'fulfilled') {
+            if (rashodiRes.value.error) {
+              const missingTable = /relation .*rashodi.* does not exist/i.test(rashodiRes.value.error.message)
+              if (!missingTable) console.error('[dashboard] Rashodi:', rashodiRes.value.error.message)
+            }
+            setRashodi(rashodiRes.value.data || [])
+          }
+          if (prefRes.status === 'fulfilled') {
+            if (prefRes.value.error) {
+              const missingCol = /preporucio_salon_id|column .* does not exist|schema cache/i.test(prefRes.value.error.message)
+              if (!missingCol) console.error('[dashboard] Preporuke salona:', prefRes.value.error.message)
+              setPreporuceneSalone([])
+            } else {
+              setPreporuceneSalone(prefRes.value.data || [])
+            }
+          }
+          if (slikeRes.status === 'fulfilled') {
+            setSalonSlike((slikeRes.value.data || []) as SalonSlikaRow[])
+          }
+          if (recRes.status === 'fulfilled') {
+            setRecenzije((recRes.value.data || []) as RecenzijaRow[])
+          }
+        })
+        .finally(() => {
+          setRecenzijeLoading(false)
+        })
+
+      const [uslugeRes, zaposleniRes, lagerRes, potrosnjaRes, terminiRes, notifRes, lojalnostRes] =
+        await priorityPromise
+
+      const uslugeData =
+        uslugeRes.status === 'fulfilled' && !uslugeRes.value.error ? uslugeRes.value.data || [] : []
+      if (uslugeRes.status === 'fulfilled' && uslugeRes.value.error) {
+        console.error('[dashboard] Usluge:', uslugeRes.value.error.message, uslugeRes.value.error)
       }
-      setUsluge(uslugeData || [])
+      setUsluge(uslugeData)
 
-      const { data: zaposleniData, error: zaposleniErr } = await supabase
-        .from('zaposleni')
-        .select('*')
-        .eq('salon_id', salonId)
-        .order('created_at', { ascending: true })
-
-      if (zaposleniErr) {
-        const missingTable = /relation .*zaposleni.* does not exist|schema cache/i.test(zaposleniErr.message)
-        if (missingTable) {
-          console.warn('[dashboard] Pokreni migraciju 2026-05-13_salon_hours_staff_booking.sql za zaposlene.')
+      if (zaposleniRes.status === 'fulfilled') {
+        if (zaposleniRes.value.error) {
+          const missingTable = /relation .*zaposleni.* does not exist|schema cache/i.test(zaposleniRes.value.error.message)
+          if (!missingTable) {
+            console.error('[dashboard] Zaposleni:', zaposleniRes.value.error.message, zaposleniRes.value.error)
+          }
+          setZaposleni([])
         } else {
-          console.error('[dashboard] Zaposleni:', zaposleniErr.message, zaposleniErr)
-        }
-        setZaposleni([])
-      } else {
-        setZaposleni(zaposleniData || [])
-      }
-
-      // Učitaj lager
-      const { data: lagerData, error: lagerErr } = await supabase
-        .from('lager')
-        .select('*')
-        .eq('salon_id', salonId)
-        .order('created_at', { ascending: true })
-
-      if (lagerErr) {
-        console.error('[dashboard] Lager:', lagerErr.message, lagerErr)
-      }
-      setLager(lagerData || [])
-
-      const { data: potrosnjaData, error: potrosnjaErr } = await supabase
-        .from('usluga_lager_potrosnja')
-        .select('id, usluga_id, lager_id, kolicina')
-        .eq('salon_id', salonId)
-        .order('created_at', { ascending: true })
-
-      if (potrosnjaErr) {
-        const missingTable = /relation .*usluga_lager_potrosnja.* does not exist/i.test(potrosnjaErr.message)
-        if (missingTable) {
-          console.warn('[dashboard] Pokreni migraciju 2026-05-07_service_lager_consumption.sql za povezivanje usluga i lagera.')
-        } else {
-          console.error('[dashboard] Potrošnja lagera:', potrosnjaErr.message, potrosnjaErr)
+          setZaposleni(zaposleniRes.value.data || [])
         }
       }
-      const lagerMap = new Map((lagerData || []).map((l) => [l.id, l]))
+
+      const lagerData =
+        lagerRes.status === 'fulfilled' && !lagerRes.value.error ? lagerRes.value.data || [] : []
+      if (lagerRes.status === 'fulfilled' && lagerRes.value.error) {
+        console.error('[dashboard] Lager:', lagerRes.value.error.message, lagerRes.value.error)
+      }
+      setLager(lagerData)
+
+      const potrosnjaData =
+        potrosnjaRes.status === 'fulfilled' && !potrosnjaRes.value.error ? potrosnjaRes.value.data || [] : []
+      if (potrosnjaRes.status === 'fulfilled' && potrosnjaRes.value.error) {
+        const missingTable = /relation .*usluga_lager_potrosnja.* does not exist/i.test(potrosnjaRes.value.error.message)
+        if (!missingTable) {
+          console.error('[dashboard] Potrošnja lagera:', potrosnjaRes.value.error.message, potrosnjaRes.value.error)
+        }
+      }
+      const lagerMap = new Map(lagerData.map((l) => [l.id, l]))
       setUslugaLager(
-        (potrosnjaData || []).map((p) => {
+        potrosnjaData.map((p) => {
           const item = lagerMap.get(p.lager_id)
           return {
             id: p.id,
@@ -587,89 +630,29 @@ export default function Dashboard() {
         }),
       )
 
-      // Učitaj termine (bez embed usluge — spajamo u memoriji posle učitanih usluga)
-      const { data: terminiData, error: terminiErr } = await supabase
-        .from('termini')
-        .select('*')
-        .eq('salon_id', salonId)
-        .order('datum_vrijeme', { ascending: true })
-
-      if (terminiErr) {
-        console.error('[dashboard] Termini:', terminiErr.message, terminiErr)
+      const terminiData =
+        terminiRes.status === 'fulfilled' && !terminiRes.value.error ? terminiRes.value.data || [] : []
+      if (terminiRes.status === 'fulfilled' && terminiRes.value.error) {
+        console.error('[dashboard] Termini:', terminiRes.value.error.message, terminiRes.value.error)
       }
-      setTermini(terminiSaUslugaNazivom(terminiData, uslugeData || []))
+      setTermini(terminiSaUslugaNazivom(terminiData, uslugeData))
 
-      const { data: crnaListaData, error: crnaListaErr } = await supabase
-        .from('kupci_crna_lista')
-        .select('*, saloni ( naziv )')
-        .order('created_at', { ascending: false })
-      if (!crnaListaErr) setCrnaLista(crnaListaData || [])
+      if (notifRes.status === 'fulfilled') {
+        if (notifRes.value.error) {
+          const missingTable = /relation .*salon_notifications.* does not exist/i.test(notifRes.value.error.message)
+          if (!missingTable) {
+            console.error('[dashboard] Obaveštenja salona:', notifRes.value.error.message, notifRes.value.error)
+          }
+        } else {
+          setSalonNotifications((notifRes.value.data || []) as SalonNotification[])
+        }
+      }
 
-      const { data: salonNotifData, error: salonNotifErr } = await supabase
-        .from('salon_notifications')
-        .select('id, title, body, created_at, appointment_id, read_at, tip')
-        .eq('salon_id', salonId)
-        .is('read_at', null)
-        .order('created_at', { ascending: false })
-        .limit(50)
-
-      if (salonNotifErr) {
-        const missingTable = /relation .*salon_notifications.* does not exist/i.test(salonNotifErr.message)
-        if (!missingTable) console.error('[dashboard] Obaveštenja salona:', salonNotifErr.message, salonNotifErr)
+      if (lojalnostRes.status === 'fulfilled' && !lojalnostRes.value.error) {
+        setLojalnost(lojalnostRes.value.data || defaultLojalnost)
       } else {
-        setSalonNotifications((salonNotifData || []) as SalonNotification[])
+        setLojalnost(defaultLojalnost)
       }
-
-      const { data: rashodiData, error: rashodiErr } = await supabase
-        .from('rashodi')
-        .select('*')
-        .eq('salon_id', salonId)
-        .order('datum', { ascending: false })
-      if (rashodiErr) {
-        const missingTable = /relation .*rashodi.* does not exist/i.test(rashodiErr.message)
-        if (!missingTable) console.error('[dashboard] Rashodi:', rashodiErr.message)
-      }
-      setRashodi(rashodiData || [])
-
-      const { data: prefData, error: prefErr } = await supabase
-        .from('saloni')
-        .select('naziv, created_at')
-        .eq('preporucio_salon_id', salonId)
-        .order('created_at', { ascending: true })
-      if (prefErr) {
-        const missingCol = /preporucio_salon_id|column .* does not exist|schema cache/i.test(prefErr.message)
-        if (!missingCol) console.error('[dashboard] Preporuke salona:', prefErr.message)
-        setPreporuceneSalone([])
-      } else {
-        setPreporuceneSalone(prefData || [])
-      }
-
-      const { data: lojalnostData } = await supabase
-        .from('lojalnost')
-        .select('*')
-        .eq('salon_id', salonId)
-        .single()
-
-      setLojalnost(lojalnostData || defaultLojalnost)
-
-      // Učitaj slike
-      const { data: slikeData } = await (supabase.from('salon_slike') as any)
-        .select('id, url, opis, redoslijed')
-        .eq('salon_id', salonId)
-        .order('redoslijed', { ascending: true })
-        .order('created_at', { ascending: true })
-      setSalonSlike(slikeData || [])
-      setSlikeLoading(false)
-
-      // Učitaj recenzije
-      const { data: recData } = await (supabase.from('recenzije') as any)
-        .select('id, client_id, ocjena, komentar, odgovor, odgovor_created_at, created_at, salon_clients ( ime )')
-        .eq('salon_id', salonId)
-        .order('created_at', { ascending: false })
-      setRecenzije((recData || []) as typeof recenzije)
-      setRecenzijeLoading(false)
-
-      console.log('Svi podaci su uspešno učitani')
     } catch (err) {
       console.error('Greška pri učitavanju podataka:', err)
     } finally {
@@ -694,13 +677,17 @@ export default function Dashboard() {
   }
 
   useEffect(() => {
-    if (!resolvedSlug || typeof window === 'undefined') {
+    if (!resolvedSlug) {
+      qrGeneratedForSlugRef.current = ''
       setQrDataUrl('')
       setQrSvg('')
       setQrError('')
       setQrLoading(false)
       return
     }
+    if (aktivan !== 'stranica' || typeof window === 'undefined') return
+    if (qrGeneratedForSlugRef.current === resolvedSlug) return
+
     let cancelled = false
     setQrLoading(true)
     setQrError('')
@@ -723,6 +710,7 @@ export default function Dashboard() {
           }),
         ])
         if (!cancelled) {
+          qrGeneratedForSlugRef.current = resolvedSlug
           setQrDataUrl(png)
           setQrSvg(svg)
         }
@@ -740,7 +728,7 @@ export default function Dashboard() {
     return () => {
       cancelled = true
     }
-  }, [resolvedSlug])
+  }, [aktivan, resolvedSlug])
 
   const preuzmiQrPng = () => {
     if (!qrDataUrl || !resolvedSlug) return
@@ -1029,22 +1017,140 @@ export default function Dashboard() {
       setZaposleniGreska('Salon nije učitan. Osvežite stranicu.')
       return
     }
-    const { data, error } = await supabase
-      .from('zaposleni')
-      .insert({ salon_id: salon.id, ime, uloga: uloga || null, foto_url: noviZaposleni.foto_url || null, aktivan: true })
-      .select()
-      .single()
-    if (error) {
-      setZaposleniGreska(
-        /zaposleni|schema cache|does not exist/i.test(error.message)
-          ? 'U Supabase pokrenite migraciju 2026-05-13_salon_hours_staff_booking.sql, pa pokušajte ponovo.'
-          : error.message,
-      )
+    const sched = validateEmployeeSchedule(noviZaposleni)
+    if (!sched.ok) {
+      setZaposleniGreska(sched.error)
       return
     }
-    setZaposleni((prev) => [...prev, data])
-    setNoviZaposleni({ ime: '', uloga: '', foto_url: '' })
-    setShowNoviZaposleni(false)
+    setZaposleniSaving(true)
+    try {
+      const hasSchedule = Boolean(sched.smjena_od || sched.smjena_do || sched.pauza_od || sched.pauza_do)
+      let { data, error } = await supabase
+        .from('zaposleni')
+        .insert({
+          salon_id: salon.id,
+          ime,
+          uloga: uloga || null,
+          foto_url: noviZaposleni.foto_url || null,
+          smjena_od: sched.smjena_od,
+          smjena_do: sched.smjena_do,
+          pauza_od: sched.pauza_od,
+          pauza_do: sched.pauza_do,
+          aktivan: true,
+        })
+        .select()
+        .single()
+
+      if (error && /smjena_od|smjena_do|pauza_od|pauza_do|column|schema cache/i.test(error.message)) {
+        if (!hasSchedule) {
+          const fallback = await supabase
+            .from('zaposleni')
+            .insert({ salon_id: salon.id, ime, uloga: uloga || null, foto_url: noviZaposleni.foto_url || null, aktivan: true })
+            .select()
+            .single()
+          data = fallback.data
+          error = fallback.error
+        } else {
+          setZaposleniGreska('U Supabase pokrenite migraciju 2026-08-27_zaposleni_smjena_pauza.sql da biste sačuvali smjenu i pauzu.')
+          return
+        }
+      }
+
+      if (error || !data) {
+        setZaposleniGreska(
+          error && /zaposleni|schema cache|does not exist/i.test(error.message)
+            ? 'U Supabase pokrenite migraciju 2026-05-13_salon_hours_staff_booking.sql, pa pokušajte ponovo.'
+            : error?.message || 'Dodavanje zaposlenog nije uspjelo.',
+        )
+        return
+      }
+      setZaposleni((prev) => [...prev, data])
+      setNoviZaposleni({ ime: '', uloga: '', foto_url: '', smjena_od: '', smjena_do: '', pauza_od: '', pauza_do: '' })
+      setShowNoviZaposleni(false)
+      setSacuvano('Zaposleni dodat!')
+      setTimeout(() => setSacuvano(''), 2500)
+    } finally {
+      setZaposleniSaving(false)
+    }
+  }
+
+  const otvoriUredjivanjeZaposlenog = (z: ZaposleniRow) => {
+    setZaposleniGreska('')
+    setEditingZaposleniId(z.id)
+    setEditZaposleni({
+      ime: z.ime || '',
+      uloga: z.uloga || '',
+      foto_url: z.foto_url || '',
+      smjena_od: normalizeTimeHHMM(z.smjena_od) || '',
+      smjena_do: normalizeTimeHHMM(z.smjena_do) || '',
+      pauza_od: normalizeTimeHHMM(z.pauza_od) || '',
+      pauza_do: normalizeTimeHHMM(z.pauza_do) || '',
+    })
+  }
+
+  const sacuvajIzmjenuZaposlenog = async () => {
+    if (!editingZaposleniId) return
+    const ime = editZaposleni.ime.trim()
+    const uloga = editZaposleni.uloga.trim()
+    setZaposleniGreska('')
+    if (!ime) {
+      setZaposleniGreska('Unesite ime zaposlenog.')
+      return
+    }
+    const sched = validateEmployeeSchedule(editZaposleni)
+    if (!sched.ok) {
+      setZaposleniGreska(sched.error)
+      return
+    }
+    setZaposleniSaving(true)
+    try {
+      const hasSchedule = Boolean(sched.smjena_od || sched.smjena_do || sched.pauza_od || sched.pauza_do)
+      let { data, error } = await supabase
+        .from('zaposleni')
+        .update({
+          ime,
+          uloga: uloga || null,
+          foto_url: editZaposleni.foto_url || null,
+          smjena_od: sched.smjena_od,
+          smjena_do: sched.smjena_do,
+          pauza_od: sched.pauza_od,
+          pauza_do: sched.pauza_do,
+        })
+        .eq('id', editingZaposleniId)
+        .select()
+        .single()
+
+      if (error && /smjena_od|smjena_do|pauza_od|pauza_do|column|schema cache/i.test(error.message)) {
+        if (!hasSchedule) {
+          const fallback = await supabase
+            .from('zaposleni')
+            .update({
+              ime,
+              uloga: uloga || null,
+              foto_url: editZaposleni.foto_url || null,
+            })
+            .eq('id', editingZaposleniId)
+            .select()
+            .single()
+          data = fallback.data
+          error = fallback.error
+        } else {
+          setZaposleniGreska('U Supabase pokrenite migraciju 2026-08-27_zaposleni_smjena_pauza.sql da biste sačuvali smjenu i pauzu.')
+          return
+        }
+      }
+
+      if (error || !data) {
+        setZaposleniGreska(error?.message || 'Čuvanje izmjena nije uspjelo.')
+        return
+      }
+      setZaposleni((prev) => prev.map((z) => (z.id === editingZaposleniId ? data : z)))
+      setEditingZaposleniId(null)
+      setSacuvano('Izmjene zaposlenog su sačuvane!')
+      setTimeout(() => setSacuvano(''), 2500)
+    } finally {
+      setZaposleniSaving(false)
+    }
   }
 
   const podesiAktivnostZaposlenog = async (id: string, aktivan: boolean) => {
@@ -1062,6 +1168,7 @@ export default function Dashboard() {
       setZaposleniGreska(error.message)
       return
     }
+    if (editingZaposleniId === id) setEditingZaposleniId(null)
     setZaposleni((prev) => prev.filter((z) => z.id !== id))
   }
 
@@ -1191,7 +1298,7 @@ export default function Dashboard() {
 
   const oznaciDaNijeDosao = async (id: string) => {
     setTerminiPotvrdaGreska('')
-    if (!window.confirm('Označiti da se kupac nije pojavio? Nalog kupca biće stavljen na crnu listu.')) return
+    if (!window.confirm('Označiti da se kupac nije pojavio? Kupac dobija blokadu (1. prekršaj 7 dana, 2. prekršaj 1 mjesec, 3. trajna blokada).')) return
     const { data: { session } } = await supabase.auth.getSession()
     const token = session?.access_token
     if (!token) {
@@ -1239,11 +1346,50 @@ export default function Dashboard() {
   }
 
   const osveziCrnuListu = async () => {
+    const sid = salon?.id || (await supabase.auth.getUser()).data.user?.id
+    if (!sid) return
     const { data, error } = await supabase
       .from('kupci_crna_lista')
       .select('*, saloni ( naziv )')
+      .eq('salon_id', sid)
       .order('created_at', { ascending: false })
-    if (!error && data) setCrnaLista(data)
+    if (!error && data) {
+      const nowMs = Date.now()
+      setCrnaLista(
+        data.filter((r) => r.aktivan !== false && (!r.blocked_until || new Date(r.blocked_until).getTime() > nowMs)),
+      )
+    }
+  }
+
+  const ukloniSaCrneListe = async (id: string) => {
+    setCrnaRučnoGreska('')
+    setCrnaUkloniLoadingId(id)
+    try {
+      const { data, error } = await supabase.rpc('salon_ukloni_kupca_sa_crne_liste', { p_id: id })
+      if (error) {
+        const missingFn = /salon_ukloni_kupca_sa_crne_liste|function .* does not exist|Could not find the function/i.test(error.message)
+        if (!missingFn) {
+          setCrnaRučnoGreska(error.message)
+          return
+        }
+        const sid = salon?.id || (await supabase.auth.getUser()).data.user?.id
+        if (!sid) return
+        const { error: delErr } = await supabase.from('kupci_crna_lista').delete().eq('id', id).eq('salon_id', sid)
+        if (delErr) {
+          setCrnaRučnoGreska(delErr.message)
+          return
+        }
+      } else {
+        const r = data as { ok?: boolean; error?: string } | null
+        if (r && r.ok === false) {
+          setCrnaRučnoGreska(r.error || 'Uklanjanje blokade nije uspjelo.')
+          return
+        }
+      }
+      setCrnaLista((prev) => prev.filter((item) => item.id !== id))
+    } finally {
+      setCrnaUkloniLoadingId(null)
+    }
   }
 
   const dodajNaCrnuListu = async () => {
@@ -1296,7 +1442,10 @@ export default function Dashboard() {
     }
   }
 
-  const handleZaposleniFotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleZaposleniFotoUpload = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    target: 'new' | 'edit' = 'new',
+  ) => {
     const file = e.target.files?.[0]
     if (!file) return
     if (file.size > 2 * 1024 * 1024) {
@@ -1306,7 +1455,12 @@ export default function Dashboard() {
     }
     const reader = new FileReader()
     reader.onload = ev => {
-      setNoviZaposleni((prev) => ({ ...prev, foto_url: String(ev.target?.result || '') }))
+      const result = String(ev.target?.result || '')
+      if (target === 'edit') {
+        setEditZaposleni((prev) => ({ ...prev, foto_url: result }))
+      } else {
+        setNoviZaposleni((prev) => ({ ...prev, foto_url: result }))
+      }
       setZaposleniGreska('')
     }
     reader.readAsDataURL(file)
@@ -1366,6 +1520,18 @@ export default function Dashboard() {
     background: 'transparent', color: muted, border: `0.5px solid ${goldBorder}`,
     padding: '10px 20px', borderRadius: '10px', fontSize: '13px',
     cursor: 'pointer', fontFamily: 'sans-serif'
+  }
+  const dashboardStyles: DashboardStyles = {
+    gold,
+    goldFaint,
+    goldBorder,
+    muted,
+    text,
+    inputStyle,
+    labelStyle,
+    cardStyle,
+    btnGold,
+    btnOutline,
   }
 
   const renderEmployeeAvatar = (z: Pick<ZaposleniRow, 'ime' | 'foto_url'>, size = 46) => (
@@ -2136,8 +2302,8 @@ export default function Dashboard() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
       <div style={cardStyle}>
         <h3 style={{ fontSize: '15px', fontWeight: 500, color: text, marginBottom: '8px' }}>Zaposleni</h3>
-          <p style={{ fontSize: '12px', color: muted, lineHeight: 1.6 }}>
-          Ako salon ima više zaposlenih, kupac će pri zakazivanju izabrati kod koga želi termin. Fotografija je opciona; bez nje se prikazuje avatar sa inicijalima.
+        <p style={{ fontSize: '12px', color: muted, lineHeight: 1.6 }}>
+          Ako salon ima više zaposlenih, kupac će pri zakazivanju izabrati kod koga želi termin. Možete podesiti radnu smjenu i pauzu za svakog zaposlenog — u periodu van smjene i tokom pauze rezervacije neće biti moguće.
         </p>
       </div>
       {zaposleniGreska && (
@@ -2164,23 +2330,145 @@ export default function Dashboard() {
           const t = searchZaposleni.toLowerCase()
           return (z.ime || '').toLowerCase().includes(t) || (z.uloga || '').toLowerCase().includes(t)
         })
-        .map((z) => (
-        <div key={z.id} style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', opacity: z.aktivan ? 1 : 0.58 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
-            {renderEmployeeAvatar(z, 46)}
-            <div>
-              <div style={{ fontSize: '15px', fontWeight: 500, color: text }}>{z.ime}</div>
-              <div style={{ fontSize: '12px', color: muted, marginTop: '3px' }}>{z.uloga || 'Zaposleni'} · {z.aktivan ? 'aktivan' : 'sakriven za kupce'}</div>
+        .map((z) => {
+          const isEditing = editingZaposleniId === z.id
+          const badges = formatEmployeeScheduleBadges(z)
+          return (
+            <div key={z.id} style={{ ...cardStyle, opacity: z.aktivan || isEditing ? 1 : 0.62 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                  {renderEmployeeAvatar(z, 46)}
+                  <div>
+                    <div style={{ fontSize: '15px', fontWeight: 500, color: text }}>{z.ime}</div>
+                    <div style={{ fontSize: '12px', color: muted, marginTop: '3px' }}>
+                      {z.uloga || 'Zaposleni'} · {z.aktivan ? 'aktivan' : 'sakriven za kupce'}
+                    </div>
+                    <div style={{ fontSize: '11px', color: badges.length > 0 ? gold : 'rgba(245,240,232,.35)', marginTop: '4px' }}>
+                      {badges.length > 0 ? badges.join(' · ') : 'Smjena: po radnom vremenu salona'}
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    style={btnOutline}
+                    onClick={() => (isEditing ? setEditingZaposleniId(null) : otvoriUredjivanjeZaposlenog(z))}
+                  >
+                    {isEditing ? 'Zatvori' : 'Uredi'}
+                  </button>
+                  <button style={btnOutline} onClick={() => void podesiAktivnostZaposlenog(z.id, !z.aktivan)}>
+                    {z.aktivan ? 'Sakrij' : 'Aktiviraj'}
+                  </button>
+                  <button style={btnOutline} onClick={() => void obrisiZaposlenog(z.id)}>Obriši</button>
+                </div>
+              </div>
+
+              {isEditing && (
+                <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: `0.5px solid ${goldBorder}` }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: '12px', marginBottom: '12px' }}>
+                    <div>
+                      <label style={labelStyle}>IME</label>
+                      <input
+                        style={inputStyle}
+                        value={editZaposleni.ime}
+                        onChange={e => setEditZaposleni({ ...editZaposleni, ime: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>ULOGA</label>
+                      <input
+                        style={inputStyle}
+                        placeholder="Frizer, barber, kozmetičar..."
+                        value={editZaposleni.uloga}
+                        onChange={e => setEditZaposleni({ ...editZaposleni, uloga: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>SMJENA OD</label>
+                      <input
+                        type="time"
+                        style={inputStyle}
+                        value={editZaposleni.smjena_od}
+                        onChange={e => setEditZaposleni({ ...editZaposleni, smjena_od: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>SMJENA DO</label>
+                      <input
+                        type="time"
+                        style={inputStyle}
+                        value={editZaposleni.smjena_do}
+                        onChange={e => setEditZaposleni({ ...editZaposleni, smjena_do: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>PAUZA OD</label>
+                      <input
+                        type="time"
+                        style={inputStyle}
+                        value={editZaposleni.pauza_od}
+                        onChange={e => setEditZaposleni({ ...editZaposleni, pauza_od: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>PAUZA DO</label>
+                      <input
+                        type="time"
+                        style={inputStyle}
+                        value={editZaposleni.pauza_do}
+                        onChange={e => setEditZaposleni({ ...editZaposleni, pauza_do: e.target.value })}
+                      />
+                    </div>
+                    <div style={{ gridColumn: '1/-1' }}>
+                      <label style={labelStyle}>FOTOGRAFIJA (OPCIONO)</label>
+                      <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        {renderEmployeeAvatar({ ime: editZaposleni.ime || 'Zaposleni', foto_url: editZaposleni.foto_url } as ZaposleniRow, 52)}
+                        <input
+                          id={`zaposleni-edit-photo-${z.id}`}
+                          type="file"
+                          accept="image/*"
+                          style={{ display: 'none' }}
+                          onChange={e => handleZaposleniFotoUpload(e, 'edit')}
+                        />
+                        <button style={btnOutline} onClick={() => document.getElementById(`zaposleni-edit-photo-${z.id}`)?.click()}>
+                          Učitaj fotografiju
+                        </button>
+                        {editZaposleni.foto_url && (
+                          <button style={btnOutline} onClick={() => setEditZaposleni({ ...editZaposleni, foto_url: '' })}>
+                            Ukloni
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <p style={{ fontSize: '11px', color: muted, marginBottom: '12px', lineHeight: 1.5 }}>
+                    Ostavite polja za smjenu prazna ako zaposleni radi tokom cijelog radnog vremena salona. Tokom pauze i van smjene kupci neće moći da zakažu termin.
+                  </p>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      style={{ ...btnGold, opacity: zaposleniSaving ? 0.6 : 1 }}
+                      disabled={zaposleniSaving}
+                      onClick={() => void sacuvajIzmjenuZaposlenog()}
+                    >
+                      {zaposleniSaving ? 'Čuvanje…' : 'Sačuvaj izmjene'}
+                    </button>
+                    {(editZaposleni.smjena_od || editZaposleni.smjena_do || editZaposleni.pauza_od || editZaposleni.pauza_do) && (
+                      <button
+                        style={btnOutline}
+                        type="button"
+                        onClick={() => setEditZaposleni({ ...editZaposleni, smjena_od: '', smjena_do: '', pauza_od: '', pauza_do: '' })}
+                      >
+                        Poništi smjenu i pauzu
+                      </button>
+                    )}
+                    <button style={btnOutline} onClick={() => { setEditingZaposleniId(null); setZaposleniGreska('') }}>
+                      Odustani
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button style={btnOutline} onClick={() => void podesiAktivnostZaposlenog(z.id, !z.aktivan)}>
-              {z.aktivan ? 'Sakrij' : 'Aktiviraj'}
-            </button>
-            <button style={btnOutline} onClick={() => void obrisiZaposlenog(z.id)}>Obriši</button>
-          </div>
-        </div>
-      ))}
+          )
+        })}
       {showNoviZaposleni ? (
         <div style={cardStyle}>
           <h3 style={{ fontSize: '14px', fontWeight: 500, color: text, marginBottom: '16px' }}>Novi zaposleni</h3>
@@ -2193,11 +2481,27 @@ export default function Dashboard() {
               <label style={labelStyle}>ULOGA</label>
               <input style={inputStyle} placeholder="Frizer, barber, kozmetičar..." value={noviZaposleni.uloga} onChange={e => setNoviZaposleni({ ...noviZaposleni, uloga: e.target.value })} />
             </div>
+            <div>
+              <label style={labelStyle}>SMJENA OD (OPCIONO)</label>
+              <input type="time" style={inputStyle} value={noviZaposleni.smjena_od} onChange={e => setNoviZaposleni({ ...noviZaposleni, smjena_od: e.target.value })} />
+            </div>
+            <div>
+              <label style={labelStyle}>SMJENA DO (OPCIONO)</label>
+              <input type="time" style={inputStyle} value={noviZaposleni.smjena_do} onChange={e => setNoviZaposleni({ ...noviZaposleni, smjena_do: e.target.value })} />
+            </div>
+            <div>
+              <label style={labelStyle}>PAUZA OD (OPCIONO)</label>
+              <input type="time" style={inputStyle} value={noviZaposleni.pauza_od} onChange={e => setNoviZaposleni({ ...noviZaposleni, pauza_od: e.target.value })} />
+            </div>
+            <div>
+              <label style={labelStyle}>PAUZA DO (OPCIONO)</label>
+              <input type="time" style={inputStyle} value={noviZaposleni.pauza_do} onChange={e => setNoviZaposleni({ ...noviZaposleni, pauza_do: e.target.value })} />
+            </div>
             <div style={{ gridColumn: '1/-1' }}>
               <label style={labelStyle}>FOTOGRAFIJA (OPCIONO)</label>
               <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
                 {renderEmployeeAvatar({ ime: noviZaposleni.ime || 'Zaposleni', foto_url: noviZaposleni.foto_url } as ZaposleniRow, 58)}
-                <input id="zaposleni-photo-upload" type="file" accept="image/*" style={{ display: 'none' }} onChange={handleZaposleniFotoUpload} />
+                <input id="zaposleni-photo-upload" type="file" accept="image/*" style={{ display: 'none' }} onChange={e => handleZaposleniFotoUpload(e, 'new')} />
                 <button style={btnOutline} onClick={() => document.getElementById('zaposleni-photo-upload')?.click()}>Učitaj fotografiju</button>
                 {noviZaposleni.foto_url && (
                   <button style={btnOutline} onClick={() => setNoviZaposleni({ ...noviZaposleni, foto_url: '' })}>Ukloni</button>
@@ -2205,157 +2509,19 @@ export default function Dashboard() {
               </div>
             </div>
           </div>
+          <p style={{ fontSize: '11px', color: muted, marginBottom: '12px', lineHeight: 1.5 }}>
+            Ostavite polja za smjenu prazna ako zaposleni radi tokom cijelog radnog vremena salona. U periodu van smjene i tokom pauze kupci neće moći da zakažu termin.
+          </p>
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-            <button style={btnGold} onClick={() => void dodajZaposlenog()}>Dodaj zaposlenog</button>
+            <button style={{ ...btnGold, opacity: zaposleniSaving ? 0.6 : 1 }} disabled={zaposleniSaving} onClick={() => void dodajZaposlenog()}>
+              {zaposleniSaving ? 'Dodavanje…' : 'Dodaj zaposlenog'}
+            </button>
             <button style={btnOutline} onClick={() => { setShowNoviZaposleni(false); setZaposleniGreska('') }}>Odustani</button>
           </div>
         </div>
       ) : (
         <button style={{ ...btnGold, padding: '14px', borderRadius: '12px', fontSize: '14px', width: '100%' }} onClick={() => { setShowNoviZaposleni(true); setZaposleniGreska('') }}>
           + Dodaj zaposlenog
-        </button>
-      )}
-    </div>
-  )
-
-  const renderLager = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      <input
-        type="text"
-        placeholder="🔍 Pretraži lager..."
-        value={searchLager}
-        onChange={e => setSearchLager(e.target.value)}
-        style={{ width: '100%', background: '#1a1a1a', border: '0.5px solid rgba(212,175,55,.2)', borderRadius: '10px', padding: '10px 14px', fontSize: '13px', color: text, boxSizing: 'border-box' }}
-      />
-      {lager.length === 0 && !showNoviLager && (
-        <div style={{ ...cardStyle, textAlign: 'center', padding: '40px' }}>
-          <div style={{ fontSize: '32px', marginBottom: '12px' }}>📦</div>
-          <p style={{ fontSize: '14px', color: muted }}>Lager je prazan. Dodaj prvi artikal.</p>
-        </div>
-      )}
-      {lager
-        .filter(l => {
-          if (!searchLager.trim()) return true
-          const t = searchLager.toLowerCase()
-          return (l.naziv || '').toLowerCase().includes(t) || (l.kategorija || '').toLowerCase().includes(t)
-        })
-        .map(l => (
-        <div
-          key={l.id}
-          style={{
-            ...cardStyle,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px',
-            borderColor: l.kolicina <= l.minimum ? 'rgba(220,80,50,.3)' : goldBorder,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-              <div style={{ width: '42px', height: '42px', background: l.kolicina <= l.minimum ? 'rgba(220,80,50,.1)' : goldFaint, borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '18px', flexShrink: 0 }}>
-                {l.kolicina <= l.minimum ? '⚠️' : '📦'}
-              </div>
-              <div>
-                <div style={{ fontSize: '15px', fontWeight: 500, color: text }}>{l.naziv}</div>
-                <div style={{ fontSize: '12px', color: muted }}>{l.kategorija} · Min: {l.minimum} {l.jedinica}</div>
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <div style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: '20px', fontWeight: 500, color: l.kolicina <= l.minimum ? '#ff6b6b' : gold }}>{l.kolicina}</div>
-                <div style={{ fontSize: '11px', color: muted }}>{l.jedinica}</div>
-              </div>
-              {lagerPrijem.lagerId === l.id ? (
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: '10px' }}>
-                  <div>
-                    <label style={labelStyle}>DODAJ NA ZALIHU ({l.jedinica || 'kom'})</label>
-                    <input
-                      style={{ ...inputStyle, width: 'min(120px, 100%)' }}
-                      type="number"
-                      min={1}
-                      max={1_000_000}
-                      inputMode="numeric"
-                      placeholder="npr. 5"
-                      disabled={lagerPrijemLoading}
-                      value={lagerPrijem.kolicina}
-                      onChange={(e) => setLagerPrijem((p) => (p.lagerId === l.id ? { ...p, kolicina: e.target.value } : p))}
-                    />
-                  </div>
-                  <button type="button" style={btnGold} disabled={lagerPrijemLoading} onClick={() => void potvrdiPrijemZalihe()}>
-                    {lagerPrijemLoading ? '…' : 'Dodaj'}
-                  </button>
-                  <button
-                    type="button"
-                    style={btnOutline}
-                    disabled={lagerPrijemLoading}
-                    onClick={() => {
-                      setLagerPrijem({ lagerId: null, kolicina: '' })
-                      setLagerPrijemGreska('')
-                    }}
-                  >
-                    Odustani
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  style={btnOutline}
-                  onClick={() => {
-                    setLagerPrijem({ lagerId: l.id, kolicina: '' })
-                    setLagerPrijemGreska('')
-                    setShowNoviLager(false)
-                    setLagerGreska('')
-                  }}
-                >
-                  Dodaj zalihu
-                </button>
-              )}
-              <button type="button" style={btnOutline} onClick={() => obrisiLager(l.id)}>Obriši</button>
-            </div>
-          </div>
-          {lagerPrijem.lagerId === l.id && lagerPrijemGreska ? (
-            <div style={{ background: 'rgba(220,50,50,.1)', border: '0.5px solid rgba(220,50,50,.3)', borderRadius: '10px', padding: '10px 12px', fontSize: '12px', color: '#ff6b6b' }}>
-              ⚠️ {lagerPrijemGreska}
-            </div>
-          ) : null}
-        </div>
-      ))}
-      {showNoviLager ? (
-        <div style={cardStyle}>
-          <h3 style={{ fontSize: '14px', fontWeight: 500, color: text, marginBottom: '16px' }}>Novi artikal</h3>
-          {lagerGreska && (
-            <div style={{ background: 'rgba(220,50,50,.1)', border: '0.5px solid rgba(220,50,50,.3)', borderRadius: '10px', padding: '10px 12px', marginBottom: '12px', fontSize: '12px', color: '#ff6b6b' }}>
-              ⚠️ {lagerGreska}
-            </div>
-          )}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: '12px', marginBottom: '14px' }}>
-            <div><label style={labelStyle}>NAZIV</label><input style={inputStyle} placeholder="Farba #5" value={noviLager.naziv} onChange={e => setNoviLager({ ...noviLager, naziv: e.target.value })} /></div>
-            <div><label style={labelStyle}>KATEGORIJA</label><input style={inputStyle} placeholder="Boje" value={noviLager.kategorija} onChange={e => setNoviLager({ ...noviLager, kategorija: e.target.value })} /></div>
-            <div><label style={labelStyle}>KOLIČINA</label><input style={inputStyle} placeholder="10" value={noviLager.kolicina} onChange={e => setNoviLager({ ...noviLager, kolicina: e.target.value })} /></div>
-            <div><label style={labelStyle}>MINIMUM</label><input style={inputStyle} placeholder="5" value={noviLager.minimum} onChange={e => setNoviLager({ ...noviLager, minimum: e.target.value })} /></div>
-            <div>
-              <label style={labelStyle}>JEDINICA</label>
-              <select style={inputStyle} value={noviLager.jedinica} onChange={e => setNoviLager({ ...noviLager, jedinica: e.target.value })}>
-                {['kom', 'L', 'ml', 'kg', 'g', 'pakovanje'].map(j => <option key={j} value={j}>{j}</option>)}
-              </select>
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: '10px' }}>
-            <button style={btnGold} onClick={dodajLager}>Dodaj artikal</button>
-            <button style={btnOutline} onClick={() => { setShowNoviLager(false); setLagerGreska(''); setLagerPrijem({ lagerId: null, kolicina: '' }); setLagerPrijemGreska('') }}>Odustani</button>
-          </div>
-        </div>
-      ) : (
-        <button
-          style={{ ...btnGold, padding: '14px', borderRadius: '12px', fontSize: '14px', width: '100%' }}
-          onClick={() => {
-            setShowNoviLager(true)
-            setLagerGreska('')
-            setLagerPrijem({ lagerId: null, kolicina: '' })
-            setLagerPrijemGreska('')
-          }}
-        >
-          + Dodaj artikal u lager
         </button>
       )}
     </div>
@@ -2510,82 +2676,6 @@ export default function Dashboard() {
     )
   }
 
-  const renderStranica = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div style={cardStyle}>
-        <h3 style={{ fontSize: '15px', fontWeight: 500, color: text, marginBottom: '16px' }}>Tvoja landing page</h3>
-        <div style={{ background: goldFaint, border: `0.5px solid ${goldBorder}`, borderRadius: '12px', padding: '16px', marginBottom: '16px' }}>
-          <div style={{ fontSize: '11px', color: muted, marginBottom: '6px' }}>TVOJ LINK</div>
-          <div style={{ fontSize: '15px', color: gold, fontWeight: 500, wordBreak: 'break-all' }}>
-            {getPublicSiteBase() || '…'}/salon/{resolvedSlug}
-          </div>
-          {!process.env.NEXT_PUBLIC_SITE_URL?.trim() && typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? (
-            <p style={{ fontSize: 11, color: 'rgba(245,240,232,.35)', marginTop: 8, lineHeight: 1.45 }}>
-              Lokalni prikaz: QR i kopirani link koriste localhost. Za produkciju dodaj u Vercel (ili .env.local) varijablu{' '}
-              <code style={{ color: gold }}>NEXT_PUBLIC_SITE_URL</code> punim URL-om salona (npr. https://app.vercel.app).
-            </p>
-          ) : null}
-        </div>
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-          <button
-            style={btnGold}
-            disabled={!resolvedSlug}
-            onClick={() => navigator.clipboard.writeText(`${getPublicSiteBase()}/salon/${resolvedSlug}`)}
-          >
-            Kopiraj link
-          </button>
-          <a href={`/salon/${resolvedSlug}`} target="_blank" rel="noreferrer" style={{ ...btnOutline, textDecoration: 'none', display: 'inline-block', pointerEvents: resolvedSlug ? 'auto' : 'none', opacity: resolvedSlug ? 1 : 0.5 }}>
-            Otvori stranicu →
-          </a>
-        </div>
-      </div>
-      <div style={cardStyle}>
-        <h3 style={{ fontSize: '15px', fontWeight: 500, color: text, marginBottom: '16px' }}>QR kod</h3>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '24px', flexWrap: 'wrap' }}>
-          <div
-            style={{
-              width: 132,
-              height: 132,
-              flexShrink: 0,
-              background: '#fff',
-              borderRadius: 12,
-              padding: 6,
-              border: `0.5px solid ${goldBorder}`,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            {qrLoading ? (
-              <span style={{ fontSize: 12, color: muted }}>Generisanje…</span>
-            ) : qrError ? (
-              <span style={{ fontSize: 11, color: '#ff8a8a', textAlign: 'center', padding: 4 }}>{qrError}</span>
-            ) : qrDataUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element -- generisan QR kao data URL
-              <img src={qrDataUrl} alt={`QR kod za ${resolvedSlug}`} width={120} height={120} style={{ display: 'block' }} />
-            ) : (
-              <span style={{ fontSize: 12, color: muted }}>Nema sluga</span>
-            )}
-          </div>
-          <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-            <p style={{ fontSize: '13px', color: muted, lineHeight: 1.7, marginBottom: '14px' }}>
-              Odštampaj QR kod i postavi ga u salon.<br />
-              Klijenti skeniranjem dolaze na tvoju stranicu (isti link kao gore).
-            </p>
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-              <button type="button" style={btnGold} disabled={!qrDataUrl || qrLoading} onClick={preuzmiQrPng}>
-                Preuzmi PNG
-              </button>
-              <button type="button" style={btnOutline} disabled={!qrSvg || qrLoading} onClick={preuzmiQrSvg}>
-                Preuzmi SVG
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-
   const dodajRashod = async () => {
     const naziv = noviRashod.naziv.trim()
     const iznos = parseFloat(noviRashod.iznos.replace(',', '.'))
@@ -2620,806 +2710,105 @@ export default function Dashboard() {
     setRashodi(prev => prev.filter(r => r.id !== id))
   }
 
-  const renderAnalitika = () => {
-    const now = new Date()
-    const periodStart = (() => {
-      switch (analitikaPeriod) {
-        case 'danas': { const d = new Date(now); d.setHours(0,0,0,0); return d }
-        case 'sedmica': { const d = new Date(now); d.setDate(d.getDate() - 7); return d }
-        case 'mesec': { const d = new Date(now); d.setMonth(d.getMonth() - 1); return d }
-        case 'godina': { const d = new Date(now); d.setFullYear(d.getFullYear() - 1); return d }
-        default: return new Date(0)
-      }
-    })()
-
-    const uslugeMap = new Map(usluge.map(u => [u.id, u]))
-    const relevantTermini = termini.filter(t => {
-      const d = new Date(t.datum_vrijeme)
-      return d >= periodStart && (t.status === 'potvrđen' || t.status === 'završen')
-    })
-    const prihod = relevantTermini.reduce((sum, t) => {
-      const u = t.usluga_id ? uslugeMap.get(t.usluga_id) : null
-      return sum + (u ? Number(u.cijena) : 0)
-    }, 0)
-
-    const relevantRashodi = rashodi.filter(r => {
-      const d = new Date(r.datum + 'T12:00:00')
-      return d >= periodStart
-    })
-    const ukupanRashod = relevantRashodi.reduce((sum, r) => sum + Number(r.iznos), 0)
-    const profit = prihod - ukupanRashod
-
-    const prihodPoUsluzi = new Map<string, { naziv: string; prihod: number; count: number }>()
-    for (const t of relevantTermini) {
-      const u = t.usluga_id ? uslugeMap.get(t.usluga_id) : null
-      if (u) {
-        const existing = prihodPoUsluzi.get(u.id)
-        if (existing) {
-          existing.prihod += Number(u.cijena)
-          existing.count += 1
-        } else {
-          prihodPoUsluzi.set(u.id, { naziv: u.naziv, prihod: Number(u.cijena), count: 1 })
-        }
-      }
-    }
-    const topUsluge = Array.from(prihodPoUsluzi.values()).sort((a, b) => b.prihod - a.prihod)
-    const maxPrihod = topUsluge.length > 0 ? topUsluge[0].prihod : 1
-
-    const rashodPoKategoriji = new Map<string, number>()
-    for (const r of relevantRashodi) {
-      rashodPoKategoriji.set(r.kategorija, (rashodPoKategoriji.get(r.kategorija) || 0) + Number(r.iznos))
-    }
-    const topKategorije = Array.from(rashodPoKategoriji.entries()).sort((a, b) => b[1] - a[1])
-    const maxRashod = topKategorije.length > 0 ? topKategorije[0][1] : 1
-
-    const periodLabels: Record<AnalitikaPeriod, string> = {
-      danas: 'Danas', sedmica: 'Ova sedmica', mesec: 'Ovaj mesec', godina: 'Ova godina', svi: 'Svi podaci',
-    }
-
-    const klijentModalTermini =
-      analitikaKlijentDetaljKljuc === null
-        ? []
-        : termini
-            .filter((t) => {
-              const d = new Date(t.datum_vrijeme)
-              return (
-                d >= periodStart &&
-                (t.status === 'potvrđen' || t.status === 'završen') &&
-                klijentGrupacijaKljuc(t) === analitikaKlijentDetaljKljuc
-              )
-            })
-            .sort((a, b) => new Date(a.datum_vrijeme).getTime() - new Date(b.datum_vrijeme).getTime())
-    const klijentModalUkupno = klijentModalTermini.reduce((s, t) => s + prometTerminaUSalonu(t, uslugeMap), 0)
-    const klijentModalIme = (klijentModalTermini[0]?.ime_klijenta || '').trim() || 'Klijent'
-    const klijentModalTel = (klijentModalTermini[0]?.telefon_klijenta || '').trim()
-
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          {(Object.keys(periodLabels) as AnalitikaPeriod[]).map(p => (
-            <button key={p} type="button" onClick={() => setAnalitikaPeriod(p)}
-              style={{ ...(analitikaPeriod === p ? btnGold : btnOutline), padding: '9px 14px', fontSize: '12px' }}>
-              {periodLabels[p]}
-            </button>
-          ))}
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: '12px' }}>
-          <div style={{ ...cardStyle, textAlign: 'center' }}>
-            <div style={{ fontSize: '11px', color: muted, marginBottom: '6px' }}>PRIHOD</div>
-            <div style={{ fontSize: '24px', fontWeight: 600, color: '#4caf81' }}>{prihod.toLocaleString()} <span style={{ fontSize: '14px' }}>RSD</span></div>
-            <div style={{ fontSize: '11px', color: muted, marginTop: '4px' }}>{relevantTermini.length} potvrđenih termina</div>
-          </div>
-          <div style={{ ...cardStyle, textAlign: 'center' }}>
-            <div style={{ fontSize: '11px', color: muted, marginBottom: '6px' }}>RASHOD</div>
-            <div style={{ fontSize: '24px', fontWeight: 600, color: '#e07a7a' }}>{ukupanRashod.toLocaleString()} <span style={{ fontSize: '14px' }}>RSD</span></div>
-            <div style={{ fontSize: '11px', color: muted, marginTop: '4px' }}>{relevantRashodi.length} stavki</div>
-          </div>
-          <div style={{ ...cardStyle, textAlign: 'center' }}>
-            <div style={{ fontSize: '11px', color: muted, marginBottom: '6px' }}>PROFIT</div>
-            <div style={{ fontSize: '24px', fontWeight: 600, color: profit >= 0 ? gold : '#e07a7a' }}>{profit.toLocaleString()} <span style={{ fontSize: '14px' }}>RSD</span></div>
-            <div style={{ fontSize: '11px', color: muted, marginTop: '4px' }}>prihod − rashod</div>
-          </div>
-        </div>
-
-        <div style={cardStyle}>
-          <h3 style={{ fontSize: '15px', fontWeight: 500, color: text, marginBottom: '10px' }}>Preporuke i popusti</h3>
-          <p style={{ fontSize: '12px', color: muted, lineHeight: 1.55, marginBottom: '14px' }}>
-            Podeli link ispod sa kolegama. Kada se <strong style={{ color: text }}>{PREPORUKE_ZA_POPUST}</strong> nova salona registruju preko tvog koda, godišnja pretplata je{' '}
-            <strong style={{ color: gold }}>{GODISNJA_CIJENA_SA_REF_EUR} €</strong> umesto {GODISNJA_CIJENA_EUR} €.
-          </p>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', marginBottom: '12px' }}>
-            <div style={{ fontSize: '20px', fontWeight: 600, color: gold, letterSpacing: '2px' }}>{salon?.referal_kod || '—'}</div>
-            <button
-              type="button"
-              style={{ ...btnOutline, padding: '8px 14px', fontSize: '12px' }}
-              disabled={!salon?.referal_kod}
-              onClick={async () => {
-                if (!salon?.referal_kod) return
-                const url = `${getPublicSiteBase()}/registracija?ref=${encodeURIComponent(salon.referal_kod)}`
-                try {
-                  await navigator.clipboard.writeText(url)
-                  setReferalKopiran(true)
-                  window.setTimeout(() => setReferalKopiran(false), 2200)
-                } catch {
-                  window.prompt('Kopiraj link:', url)
-                }
-              }}
-            >
-              Kopiraj link za registraciju
-            </button>
-            {referalKopiran ? <span style={{ fontSize: '12px', color: '#4caf81' }}>Kopirano u clipboard</span> : null}
-          </div>
-          <div style={{ fontSize: '13px', color: text, marginBottom: '8px' }}>
-            Preporučena salona: <strong>{preporuceneSalone.length}</strong> / {PREPORUKE_ZA_POPUST} · Trenutna godišnja cena:{' '}
-            <strong style={{ color: gold }}>{godisnjaCijenaZaBrojPreporuka(preporuceneSalone.length)} €</strong>
-          </div>
-          {preporuceneSalone.length > 0 ? (
-            <ul style={{ margin: '10px 0 0', paddingLeft: '18px', fontSize: '12px', color: muted, lineHeight: 1.65 }}>
-              {preporuceneSalone.map((p, idx) => (
-                <li key={idx}>
-                  {p.naziv}
-                  {p.created_at ? (
-                    <span style={{ color: 'rgba(245,240,232,.28)' }}>
-                      {' '}
-                      · {new Date(p.created_at).toLocaleDateString('sr-Latn-RS')}
-                    </span>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p style={{ fontSize: '12px', color: 'rgba(245,240,232,.28)', marginTop: '8px' }}>Još nema registrovanih salona preko tvog koda.</p>
-          )}
-        </div>
-
-        {(() => {
-          const zaposleniImena = new Map(zaposleni.map((z) => [z.id, z.ime]))
-
-          type ZaposleniAgregat = {
-            storageKljuc: string
-            ime: string
-            brojTermina: number
-            promet: number
-            poUsluzi: { naziv: string; broj: number; promet: number }[]
-          }
-
-          const zaposleniGrupa = new Map<string | null, TerminRow[]>()
-          for (const t of relevantTermini) {
-            const zid = t.zaposleni_id ?? null
-            if (!zaposleniGrupa.has(zid)) zaposleniGrupa.set(zid, [])
-            zaposleniGrupa.get(zid)!.push(t)
-          }
-
-          const zaposleniAgregati: ZaposleniAgregat[] = []
-          for (const [zid, lista] of zaposleniGrupa) {
-            const storageKljuc = zid ?? ANALITIKA_BEZ_ZAPOSLENOG
-            const ime = zid ? zaposleniImena.get(zid) || 'Zaposleni' : 'Bez dodeljenog zaposlenog'
-            let promet = 0
-            const poUsluziMap = new Map<string, { naziv: string; broj: number; promet: number }>()
-            for (const t of lista) {
-              const c = prometTerminaUSalonu(t, uslugeMap)
-              promet += c
-              const uid = t.usluga_id || ''
-              const u = t.usluga_id ? uslugeMap.get(t.usluga_id) : null
-              const naziv = u?.naziv || 'Bez usluge'
-              const cur = poUsluziMap.get(uid) || { naziv, broj: 0, promet: 0 }
-              cur.naziv = naziv
-              cur.broj += 1
-              cur.promet += c
-              poUsluziMap.set(uid, cur)
-            }
-            const poUsluzi = [...poUsluziMap.values()].sort((a, b) => b.promet - a.promet)
-            zaposleniAgregati.push({
-              storageKljuc,
-              ime,
-              brojTermina: lista.length,
-              promet,
-              poUsluzi,
-            })
-          }
-          zaposleniAgregati.sort((a, b) => b.promet - a.promet || b.brojTermina - a.brojTermina)
-          const maxZPromet = zaposleniAgregati.length > 0 ? Math.max(...zaposleniAgregati.map((r) => r.promet), 1) : 1
-
-          type VerniRed = { kljuc: string; ime: string; broj: number; promet: number }
-          const verniMapa = new Map<string, VerniRed>()
-          for (const t of relevantTermini) {
-            const key = klijentGrupacijaKljuc(t)
-            const c = prometTerminaUSalonu(t, uslugeMap)
-            const ime = (t.ime_klijenta || '').trim() || 'Nepoznato'
-            const postoji = verniMapa.get(key)
-            if (postoji) {
-              postoji.broj += 1
-              postoji.promet += c
-            } else {
-              verniMapa.set(key, { kljuc: key, ime, broj: 1, promet: c })
-            }
-          }
-          const verniLista = [...verniMapa.values()].sort((a, b) => b.promet - a.promet || b.broj - a.broj).slice(0, 15)
-          const maxVerniPromet = verniLista.length > 0 ? Math.max(...verniLista.map((v) => v.promet), 1) : 1
-
-          return (
-            <>
-              <div style={cardStyle}>
-                <h3 style={{ fontSize: '15px', fontWeight: 500, color: text, marginBottom: '6px' }}>Zaposleni — promet i usluge</h3>
-                <p style={{ fontSize: '12px', color: muted, marginBottom: '14px' }}>
-                  Potvrđeni i završeni termini u periodu: broj termina, ukupan promet (RSD) i raspodela po uslugama. Otvori „Detalji” za tabelu usluga.
-                </p>
-                {zaposleniAgregati.length === 0 ? (
-                  <p style={{ fontSize: '13px', color: muted }}>Nema termina u ovom periodu.</p>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                    {zaposleniAgregati.map((row) => {
-                      const otvoren = analitikaZaposleniDetaljKljuc === row.storageKljuc
-                      return (
-                        <div
-                          key={row.storageKljuc}
-                          style={{
-                            border: `0.5px solid ${goldBorder}`,
-                            borderRadius: '12px',
-                            padding: '12px 14px',
-                            background: 'rgba(255,255,255,.018)',
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
-                            <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-                              <div style={{ fontSize: '14px', fontWeight: 500, color: text }}>{row.ime}</div>
-                              <div style={{ fontSize: '12px', color: muted, marginTop: '4px' }}>
-                                {row.brojTermina} {row.brojTermina === 1 ? 'termin' : 'termina'} ·{' '}
-                                <span style={{ color: gold, fontWeight: 600 }}>{row.promet.toLocaleString('sr-Latn-RS')} RSD</span> prometa
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              style={{ ...btnOutline, padding: '8px 14px', fontSize: '12px', flexShrink: 0 }}
-                              onClick={() =>
-                                setAnalitikaZaposleniDetaljKljuc((prev) => (prev === row.storageKljuc ? null : row.storageKljuc))
-                              }
-                            >
-                              {otvoren ? 'Sakrij detalje' : 'Detalji'}
-                            </button>
-                          </div>
-                          <div style={{ height: '6px', background: 'rgba(255,255,255,.06)', borderRadius: '3px', overflow: 'hidden', marginTop: '10px' }}>
-                            <div
-                              style={{
-                                height: '100%',
-                                width: `${(row.promet / maxZPromet) * 100}%`,
-                                background: `linear-gradient(90deg,${gold},#b8960c)`,
-                                borderRadius: '3px',
-                                transition: 'width .3s',
-                              }}
-                            />
-                          </div>
-                          {otvoren && row.poUsluzi.length > 0 ? (
-                            <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: `0.5px solid ${goldBorder}` }}>
-                              <div style={{ fontSize: '11px', color: muted, marginBottom: '8px', letterSpacing: '0.04em' }}>USLUGE U PERIODU</div>
-                              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                                <thead>
-                                  <tr style={{ color: muted, textAlign: 'left' }}>
-                                    <th style={{ padding: '6px 8px', fontWeight: 500 }}>Usluga</th>
-                                    <th style={{ padding: '6px 8px', fontWeight: 500, width: '72px' }}>Termina</th>
-                                    <th style={{ padding: '6px 8px', fontWeight: 500, width: '100px', textAlign: 'right' }}>Promet</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {row.poUsluzi.map((u, uidx) => (
-                                    <tr key={uidx} style={{ borderTop: '0.5px solid rgba(255,255,255,.06)' }}>
-                                      <td style={{ padding: '8px', color: text }}>{u.naziv}</td>
-                                      <td style={{ padding: '8px', color: muted }}>{u.broj}</td>
-                                      <td style={{ padding: '8px', textAlign: 'right', color: gold, fontWeight: 500 }}>{u.promet.toLocaleString('sr-Latn-RS')} RSD</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                                <tfoot>
-                                  <tr style={{ borderTop: `0.5px solid ${goldBorder}` }}>
-                                    <td style={{ padding: '8px', fontWeight: 600, color: text }}>Ukupno</td>
-                                    <td style={{ padding: '8px', fontWeight: 600, color: text }}>{row.brojTermina}</td>
-                                    <td style={{ padding: '8px', textAlign: 'right', fontWeight: 600, color: gold }}>{row.promet.toLocaleString('sr-Latn-RS')} RSD</td>
-                                  </tr>
-                                </tfoot>
-                              </table>
-                            </div>
-                          ) : null}
-                          {otvoren && row.poUsluzi.length === 0 ? (
-                            <p style={{ fontSize: '12px', color: muted, marginTop: '12px' }}>Nema povezanih usluga na terminima u ovom periodu.</p>
-                          ) : null}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div style={cardStyle}>
-                <h3 style={{ fontSize: '15px', fontWeight: 500, color: text, marginBottom: '6px' }}>Verni klijenti</h3>
-                <p style={{ fontSize: '12px', color: muted, marginBottom: '14px' }}>
-                  Klijenti sa najviše prometa u izabranom periodu (grupa po nalogu ili telefonu + imenu). Dugme „Detalji” prikazuje sve termine i ukupnu potrošnju.
-                </p>
-                {verniLista.length === 0 ? (
-                  <p style={{ fontSize: '13px', color: muted }}>Nema podataka za ovaj period.</p>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    {verniLista.map((v) => (
-                      <div
-                        key={v.kljuc}
-                        style={{
-                          border: `0.5px solid ${goldBorder}`,
-                          borderRadius: '12px',
-                          padding: '12px 14px',
-                          background: 'rgba(255,255,255,.018)',
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
-                          <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-                            <div style={{ fontSize: '14px', fontWeight: 500, color: text }}>{v.ime}</div>
-                            <div style={{ fontSize: '12px', color: muted, marginTop: '4px' }}>
-                              {v.broj} {v.broj === 1 ? 'termin' : 'termina'} ·{' '}
-                              <span style={{ color: gold, fontWeight: 600 }}>{v.promet.toLocaleString('sr-Latn-RS')} RSD</span>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            style={{ ...btnGold, padding: '8px 14px', fontSize: '12px', flexShrink: 0 }}
-                            onClick={() => setAnalitikaKlijentDetaljKljuc(v.kljuc)}
-                          >
-                            Detalji
-                          </button>
-                        </div>
-                        <div style={{ height: '6px', background: 'rgba(255,255,255,.06)', borderRadius: '3px', overflow: 'hidden', marginTop: '10px' }}>
-                          <div
-                            style={{
-                              height: '100%',
-                              width: `${(v.promet / maxVerniPromet) * 100}%`,
-                              background: `linear-gradient(90deg,#6b9e7d,${gold})`,
-                              borderRadius: '3px',
-                              transition: 'width .3s',
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </>
-          )
-        })()}
-
-        <div style={cardStyle}>
-          <h3 style={{ fontSize: '15px', fontWeight: 500, color: text, marginBottom: '16px' }}>Prihod po usluzi</h3>
-          {topUsluge.length === 0 ? (
-            <p style={{ fontSize: '13px', color: muted }}>Nema potvrđenih termina sa uslugom u ovom periodu.</p>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {topUsluge.map((u, i) => (
-                <div key={i}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                    <span style={{ fontSize: '13px', color: text }}>{u.naziv} <span style={{ color: muted, fontSize: '11px' }}>({u.count}x)</span></span>
-                    <span style={{ fontSize: '13px', color: gold, fontWeight: 500 }}>{u.prihod.toLocaleString()} RSD</span>
-                  </div>
-                  <div style={{ height: '6px', background: 'rgba(255,255,255,.06)', borderRadius: '3px', overflow: 'hidden' }}>
-                    <div style={{ height: '100%', width: `${(u.prihod / maxPrihod) * 100}%`, background: `linear-gradient(90deg,${gold},#b8960c)`, borderRadius: '3px', transition: 'width .3s' }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '16px' }}>
-            <h3 style={{ fontSize: '15px', fontWeight: 500, color: text }}>Rashodi</h3>
-            <button type="button" style={{ ...btnGold, padding: '8px 14px', fontSize: '12px' }}
-              onClick={() => { setShowNoviRashod(true); setRashodGreska('') }}>
-              + Dodaj rashod
-            </button>
-          </div>
-
-          {showNoviRashod && (
-            <div style={{ background: 'rgba(255,255,255,.03)', border: `0.5px solid ${goldBorder}`, borderRadius: '12px', padding: '16px', marginBottom: '16px' }}>
-              <h4 style={{ fontSize: '13px', fontWeight: 500, color: text, marginBottom: '12px' }}>Novi rashod</h4>
-              {rashodGreska && (
-                <div role="alert" style={{ background: 'rgba(220,50,50,.1)', border: '0.5px solid rgba(220,50,50,.3)', borderRadius: '10px', padding: '10px 12px', marginBottom: '12px', fontSize: '12px', color: '#ff6b6b' }}>
-                  {rashodGreska}
-                </div>
-              )}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: '12px', marginBottom: '14px' }}>
-                <div><label style={labelStyle}>NAZIV</label><input style={inputStyle} placeholder="Zakup prostora" value={noviRashod.naziv} onChange={e => setNoviRashod({ ...noviRashod, naziv: e.target.value })} /></div>
-                <div><label style={labelStyle}>IZNOS (RSD)</label><input style={inputStyle} placeholder="25000" value={noviRashod.iznos} onChange={e => setNoviRashod({ ...noviRashod, iznos: e.target.value })} /></div>
-                <div>
-                  <label style={labelStyle}>KATEGORIJA</label>
-                  <select style={inputStyle} value={noviRashod.kategorija} onChange={e => setNoviRashod({ ...noviRashod, kategorija: e.target.value })}>
-                    {['Zakup', 'Plate', 'Materijal', 'Komunalije', 'Marketing', 'Oprema', 'Ostalo'].map(k => <option key={k} value={k}>{k}</option>)}
-                  </select>
-                </div>
-                <div><label style={labelStyle}>DATUM</label><input style={inputStyle} type="date" value={noviRashod.datum} onChange={e => setNoviRashod({ ...noviRashod, datum: e.target.value })} /></div>
-                <div style={{ gridColumn: '1/-1' }}><label style={labelStyle}>NAPOMENA (opciono)</label><input style={inputStyle} placeholder="Npr. rata za maj" value={noviRashod.napomena} onChange={e => setNoviRashod({ ...noviRashod, napomena: e.target.value })} /></div>
-              </div>
-              <div style={{ display: 'flex', gap: '10px' }}>
-                <button type="button" style={btnGold} onClick={() => void dodajRashod()}>Dodaj</button>
-                <button type="button" style={btnOutline} onClick={() => { setShowNoviRashod(false); setRashodGreska('') }}>Odustani</button>
-              </div>
-            </div>
-          )}
-
-          {topKategorije.length > 0 && (
-            <div style={{ marginBottom: '16px' }}>
-              <div style={{ fontSize: '12px', color: muted, marginBottom: '10px' }}>Rashodi po kategoriji</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {topKategorije.map(([kat, izn]) => (
-                  <div key={kat}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                      <span style={{ fontSize: '13px', color: text }}>{kat}</span>
-                      <span style={{ fontSize: '13px', color: '#e07a7a', fontWeight: 500 }}>{izn.toLocaleString()} RSD</span>
-                    </div>
-                    <div style={{ height: '6px', background: 'rgba(255,255,255,.06)', borderRadius: '3px', overflow: 'hidden' }}>
-                      <div style={{ height: '100%', width: `${(izn / maxRashod) * 100}%`, background: 'linear-gradient(90deg,#e07a7a,#c04040)', borderRadius: '3px', transition: 'width .3s' }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {relevantRashodi.length === 0 ? (
-            <p style={{ fontSize: '13px', color: muted }}>Nema rashoda za ovaj period. Dodajte prvi rashod iznad.</p>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {relevantRashodi.slice(0, 20).map(r => (
-                <div key={r.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '12px', border: `0.5px solid ${goldBorder}`, borderRadius: '12px', background: 'rgba(255,255,255,.018)', flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: '1 1 200px' }}>
-                    <div style={{ width: '40px', height: '40px', background: 'rgba(220,80,80,.08)', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '16px', flexShrink: 0 }}>💸</div>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: '14px', fontWeight: 500, color: text }}>{r.naziv}</div>
-                      <div style={{ fontSize: '11px', color: muted }}>{r.kategorija} · {new Date(r.datum + 'T12:00:00').toLocaleDateString('sr-Latn-RS')}</div>
-                      {r.napomena && <div style={{ fontSize: '11px', color: 'rgba(245,240,232,.3)', marginTop: '2px' }}>{r.napomena}</div>}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <span style={{ fontSize: '15px', fontWeight: 600, color: '#e07a7a' }}>{Number(r.iznos).toLocaleString()} RSD</span>
-                    <button type="button" style={btnOutline} onClick={() => void obrisiRashod(r.id)}>Obriši</button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {analitikaKlijentDetaljKljuc !== null ? (
-          <div
-            role="presentation"
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 2000,
-              background: 'rgba(0,0,0,.72)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '20px',
-            }}
-            onClick={() => setAnalitikaKlijentDetaljKljuc(null)}
-          >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="analitika-klijent-naslov"
-              style={{
-                width: '100%',
-                maxWidth: '520px',
-                maxHeight: 'min(85vh, 640px)',
-                overflow: 'auto',
-                background: '#111',
-                border: `0.5px solid ${goldBorder}`,
-                borderRadius: '16px',
-                padding: '22px 20px',
-                boxShadow: '0 24px 60px rgba(0,0,0,.55)',
-              }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', marginBottom: '14px' }}>
-                <div>
-                  <h3 id="analitika-klijent-naslov" style={{ fontSize: '17px', fontWeight: 600, color: text }}>
-                    {klijentModalIme}
-                  </h3>
-                  {klijentModalTel ? (
-                    <div style={{ fontSize: '12px', color: muted, marginTop: '4px' }}>Tel. {klijentModalTel}</div>
-                  ) : null}
-                </div>
-                <button type="button" style={{ ...btnOutline, padding: '8px 12px', fontSize: '12px' }} onClick={() => setAnalitikaKlijentDetaljKljuc(null)}>
-                  Zatvori
-                </button>
-              </div>
-              <div
-                style={{
-                  fontSize: '13px',
-                  color: text,
-                  marginBottom: '16px',
-                  padding: '12px 14px',
-                  borderRadius: '12px',
-                  background: goldFaint,
-                  border: `0.5px solid ${goldBorder}`,
-                }}
-              >
-                U izabranom periodu: <strong style={{ color: gold }}>{klijentModalTermini.length}</strong>{' '}
-                {klijentModalTermini.length === 1 ? 'termin' : 'termina'} · ukupno potrošeno{' '}
-                <strong style={{ color: gold }}>{klijentModalUkupno.toLocaleString('sr-Latn-RS')} RSD</strong>
-              </div>
-              {klijentModalTermini.length === 0 ? (
-                <p style={{ fontSize: '13px', color: muted }}>Nema termina za ovog klijenta u ovom periodu.</p>
-              ) : (
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                  <thead>
-                    <tr style={{ color: muted, textAlign: 'left' }}>
-                      <th style={{ padding: '8px 6px', fontWeight: 500 }}>Datum i vreme</th>
-                      <th style={{ padding: '8px 6px', fontWeight: 500 }}>Usluga</th>
-                      <th style={{ padding: '8px 6px', fontWeight: 500, textAlign: 'right', width: '96px' }}>Iznos</th>
-                      <th style={{ padding: '8px 6px', fontWeight: 500, width: '88px' }}>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {klijentModalTermini.map((t) => {
-                      const c = prometTerminaUSalonu(t, uslugeMap)
-                      const naz = t.usluge?.naziv || (t.usluga_id ? uslugeMap.get(t.usluga_id)?.naziv : null) || '—'
-                      return (
-                        <tr key={t.id} style={{ borderTop: '0.5px solid rgba(255,255,255,.08)' }}>
-                          <td style={{ padding: '10px 6px', color: text, whiteSpace: 'nowrap' }}>
-                            {formatDatumBelgrad(t.datum_vrijeme)} · {formatVremeBelgrad(t.datum_vrijeme)}
-                          </td>
-                          <td style={{ padding: '10px 6px', color: muted }}>{naz}</td>
-                          <td style={{ padding: '10px 6px', textAlign: 'right', color: gold, fontWeight: 500 }}>{c.toLocaleString('sr-Latn-RS')} RSD</td>
-                          <td style={{ padding: '10px 6px', color: muted }}>{t.status || '—'}</td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                  <tfoot>
-                    <tr style={{ borderTop: `0.5px solid ${goldBorder}` }}>
-                      <td colSpan={2} style={{ padding: '10px 6px', fontWeight: 600, color: text }}>
-                        Ukupno
-                      </td>
-                      <td style={{ padding: '10px 6px', textAlign: 'right', fontWeight: 600, color: gold }}>
-                        {klijentModalUkupno.toLocaleString('sr-Latn-RS')} RSD
-                      </td>
-                      <td />
-                    </tr>
-                  </tfoot>
-                </table>
-              )}
-            </div>
-          </div>
-        ) : null}
-      </div>
-    )
-  }
-
-  const renderLojalnost = () => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {sauvano === 'lojalnost' && (
-        <div style={{ background: 'rgba(50,200,100,.1)', border: '0.5px solid rgba(50,200,100,.3)', borderRadius: '12px', padding: '12px 16px', fontSize: '13px', color: '#4caf81' }}>
-          ✓ Program lojalnosti je sačuvan!
-        </div>
-      )}
-      <div style={cardStyle}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '12px' }}>
-          <h3 style={{ fontSize: '15px', fontWeight: 500, color: text }}>Program lojalnosti</h3>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span style={{ fontSize: '13px', color: muted }}>{lojalnost?.aktivan ? 'Aktivan' : 'Neaktivan'}</span>
-            <div style={{ width: '44px', height: '24px', borderRadius: '12px', background: lojalnost?.aktivan ? `linear-gradient(135deg,${gold},#b8960c)` : 'rgba(255,255,255,.1)', cursor: 'pointer', position: 'relative', transition: 'all .3s' }}
-              onClick={() => setLojalnost({ ...lojalnost, aktivan: !lojalnost?.aktivan })}>
-              <div style={{ position: 'absolute', top: '3px', left: lojalnost?.aktivan ? '23px' : '3px', width: '18px', height: '18px', borderRadius: '50%', background: 'white', transition: 'left .3s' }} />
-            </div>
-          </div>
-        </div>
-        <p style={{ fontSize: '12px', color: muted, lineHeight: 1.55, marginBottom: '18px' }}>
-          Kupac jednim nalogom može ići kod više salona; kod vas se lojalnost računa samo za termine ovde — u drugom salonu ima poseban brojač.
-        </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: '14px', marginBottom: '20px' }}>
-          <div>
-            <label style={labelStyle}>TIP NAGRADE</label>
-            <select style={inputStyle} value={lojalnost?.tip} onChange={e => setLojalnost({ ...lojalnost, tip: e.target.value })}>
-              <option value="popust">Popust (%)</option>
-              <option value="vaučer">Vaučer (RSD)</option>
-              <option value="besplatna">Besplatna usluga</option>
-            </select>
-          </div>
-          <div>
-            <label style={labelStyle}>{lojalnost?.tip === 'popust' ? 'POPUST (%)' : lojalnost?.tip === 'vaučer' ? 'VRIJEDNOST (RSD)' : 'NAZIV USLUGE'}</label>
-            <input style={inputStyle} value={lojalnost?.vrijednost}
-              onChange={e => setLojalnost({ ...lojalnost, vrijednost: parseInt(e.target.value) || 0 })}
-              placeholder={lojalnost?.tip === 'popust' ? '20' : '500'} />
-          </div>
-          <div>
-            <label style={labelStyle}>SVAKI KOJI DOLAZAK</label>
-            <input style={inputStyle} type="number" min="2" max="20" value={lojalnost?.svaki_koji}
-              onChange={e => setLojalnost({ ...lojalnost, svaki_koji: parseInt(e.target.value) || 5 })} />
-          </div>
-        </div>
-        <div style={{ background: goldFaint, border: `0.5px solid ${goldBorder}`, borderRadius: '12px', padding: '16px', marginBottom: '20px' }}>
-          <div style={{ fontSize: '11px', color: muted, marginBottom: '6px' }}>PREGLED PROGRAMA</div>
-          <div style={{ fontSize: '15px', color: gold, fontWeight: 500 }}>
-            Svaki {lojalnost?.svaki_koji}. dolazak → {lojalnost?.tip === 'popust' ? `${lojalnost?.vrijednost}% popusta` : lojalnost?.tip === 'vaučer' ? `vaučer ${lojalnost?.vrijednost} RSD` : 'besplatna usluga'}
-          </div>
-        </div>
-        <button style={{ ...btnGold, padding: '14px', borderRadius: '12px', fontSize: '14px', width: '100%' }} onClick={sacuvajLojalnost}>
-          Sačuvaj program lojalnosti ✓
-        </button>
-      </div>
-      <div
-        style={{
-          ...cardStyle,
-          border: '0.5px solid rgba(200,80,80,.35)',
-          background: crnaLista.length > 0 ? 'rgba(200,40,40,.06)' : 'rgba(255,255,255,.02)',
-        }}
-      >
-        <h3 style={{ fontSize: '15px', fontWeight: 500, color: crnaLista.length > 0 ? '#e8a0a0' : text, marginBottom: '10px' }}>
-          Crna lista kupaca
-        </h3>
-        <p style={{ fontSize: '12px', color: muted, marginBottom: '14px', lineHeight: 1.55 }}>
-          Prikaz je isti za sve salone u aplikaciji. Zakazivanje je blokirano za brojeve na listi. Ručno možete dodati samo klijenta koji je već kod vas u bazi (isti telefon kao kod zakazivanja).
-        </p>
-        <div style={{ marginBottom: '18px', paddingBottom: '18px', borderBottom: '0.5px solid rgba(255,255,255,.08)' }}>
-          <div style={{ fontSize: '12px', fontWeight: 500, color: text, marginBottom: '10px' }}>Dodaj svog klijenta ručno</div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: '12px', marginBottom: '12px' }}>
-            <div>
-              <label style={labelStyle}>TELEFON</label>
-              <input
-                style={inputStyle}
-                placeholder="npr. 064 123 4567"
-                value={crnaRučnoTelefon}
-                onChange={(e) => { setCrnaRučnoTelefon(e.target.value); setCrnaRučnoGreska('') }}
-              />
-            </div>
-            <div>
-              <label style={labelStyle}>IME (opciono)</label>
-              <input
-                style={inputStyle}
-                placeholder="Marko Marković"
-                value={crnaRučnoIme}
-                onChange={(e) => { setCrnaRučnoIme(e.target.value); setCrnaRučnoGreska('') }}
-              />
-            </div>
-          </div>
-          {crnaRučnoGreska ? (
-            <p style={{ fontSize: '12px', color: '#ff8a8a', marginBottom: '10px' }}>{crnaRučnoGreska}</p>
-          ) : null}
-          <button
-            type="button"
-            style={{ ...btnGold, padding: '12px 18px', fontSize: '13px' }}
-            disabled={crnaRučnoLoading}
-            onClick={() => void dodajNaCrnuListu()}
-          >
-            {crnaRučnoLoading ? 'Dodavanje…' : 'Dodaj na crnu listu'}
-          </button>
-        </div>
-        {crnaLista.length === 0 ? (
-          <p style={{ fontSize: '13px', color: 'rgba(245,240,232,.35)', fontStyle: 'italic' }}>Trenutno nema unosa na crnoj listi.</p>
-        ) : (
-          crnaLista.map((r, idx) => (
-            <div
-              key={r.id}
-              style={{
-                padding: '12px 0',
-                borderBottom: idx < crnaLista.length - 1 ? '0.5px solid rgba(255,255,255,.06)' : 'none',
-              }}
-            >
-              <div style={{ fontSize: '14px', fontWeight: 500, color: text }}>{r.ime || '—'}</div>
-              <div style={{ fontSize: '12px', color: muted }}>{r.telefon}</div>
-              <div style={{ fontSize: '11px', color: 'rgba(245,240,232,.32)', marginTop: '4px' }}>
-                {r.razlog === 'salon_rucno'
-                  ? `Ručno · ${r.saloni?.naziv?.trim() || 'Nepoznat salon'}`
-                  : r.razlog === 'kasno_otkazivanje'
-                    ? `Kasno otkazivanje${r.saloni?.naziv ? ` · ${r.saloni.naziv}` : ''}`
-                    : r.razlog}
-                {' · '}
-                {new Date(r.created_at).toLocaleString('sr')}
-                {typeof r.minuta_pre_otkazivanja === 'number' ? ` · ~${r.minuta_pre_otkazivanja} min pre termina` : ''}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
-  )
-
-  const renderRecenzije = () => {
-    const sendOdgovor = async (recenzijaId: string) => {
-      if (!recenzijaOdgovorText.trim()) return
-      try {
-        const res = await fetch(`/api/recenzije/${recenzijaId}/odgovor`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ odgovor: recenzijaOdgovorText.trim() }),
-        })
-        if (!res.ok) throw new Error('Greška pri slanju odgovora')
-        setRecenzije(prev => prev.map(r => r.id === recenzijaId ? { ...r, odgovor: recenzijaOdgovorText.trim(), odgovor_created_at: new Date().toISOString() } : r))
-        setRecenzijaOdgovorId(null)
-        setRecenzijaOdgovorText('')
-      } catch (err) {
-        console.error(err)
-      }
-    }
-
-    const deleteRecenzija = async (id: string) => {
-      try {
-        const res = await fetch(`/api/recenzije/${id}`, { method: 'DELETE' })
-        if (!res.ok) throw new Error('Greška pri brisanju')
-        setRecenzije(prev => prev.filter(r => r.id !== id))
-      } catch (err) {
-        console.error(err)
-      }
-    }
-
-    const zvjezdice = (ocjena: number) => '★'.repeat(ocjena) + '☆'.repeat(5 - ocjena)
-
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        <div style={cardStyle}>
-          <h3 style={{ fontSize: '15px', fontWeight: 500, color: text, marginBottom: '8px' }}>⭐ Recenzije</h3>
-          <p style={{ fontSize: '12px', color: muted, lineHeight: 1.55 }}>
-            Ovdje vidiš, odgovaraš i brišeš recenzije koje su ostavili kupci.
-          </p>
-        </div>
-        {recenzijeLoading ? (
-          <p style={{ fontSize: '13px', color: muted }}>Učitavanje...</p>
-        ) : recenzije.length === 0 ? (
-          <div style={{ ...cardStyle, textAlign: 'center', padding: '40px' }}>
-            <div style={{ fontSize: '32px', marginBottom: '12px' }}>⭐</div>
-            <p style={{ fontSize: '14px', color: muted }}>Još nema recenzija.</p>
-          </div>
-        ) : (
-          recenzije.map(r => (
-            <div key={r.id} style={cardStyle}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
-                <div>
-                  <div style={{ fontSize: '14px', fontWeight: 500, color: gold }}>{zvjezdice(r.ocjena)}</div>
-                  <div style={{ fontSize: '13px', color: text, marginTop: '4px' }}>{r.salon_clients?.ime || 'Nepoznati kupac'}</div>
-                  <div style={{ fontSize: '11px', color: muted, marginTop: '2px' }}>{new Date(r.created_at).toLocaleDateString('sr')}</div>
-                </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button style={btnOutline} onClick={() => deleteRecenzija(r.id)}>Obriši</button>
-                </div>
-              </div>
-              {r.komentar && (
-                <div style={{ fontSize: '13px', color: 'rgba(245,240,232,.8)', marginTop: '10px', lineHeight: 1.5 }}>{r.komentar}</div>
-              )}
-              {r.odgovor && (
-                <div style={{ marginTop: '10px', padding: '10px 12px', background: 'rgba(212,175,55,.06)', borderRadius: '8px', border: '0.5px solid rgba(212,175,55,.15)' }}>
-                  <div style={{ fontSize: '11px', color: gold, marginBottom: '4px', fontWeight: 500 }}>Tvoj odgovor:</div>
-                  <div style={{ fontSize: '12px', color: 'rgba(245,240,232,.7)', fontStyle: 'italic' }}>{r.odgovor}</div>
-                </div>
-              )}
-              {recenzijaOdgovorId === r.id ? (
-                <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <textarea
-                    placeholder="Napiši odgovor..."
-                    value={recenzijaOdgovorText}
-                    onChange={e => setRecenzijaOdgovorText(e.target.value)}
-                    rows={3}
-                    style={{ width: '100%', background: '#1a1a1a', border: '0.5px solid rgba(212,175,55,.2)', borderRadius: '8px', padding: '10px 12px', fontSize: '13px', color: text, resize: 'vertical' }}
-                  />
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button style={btnGold} onClick={() => sendOdgovor(r.id)}>Pošalji</button>
-                    <button style={btnOutline} onClick={() => { setRecenzijaOdgovorId(null); setRecenzijaOdgovorText('') }}>Odustani</button>
-                  </div>
-                </div>
-              ) : !r.odgovor && (
-                <button style={{ ...btnOutline, marginTop: '10px', fontSize: '12px' }} onClick={() => setRecenzijaOdgovorId(r.id)}>
-                  Odgovori
-                </button>
-              )}
-            </div>
-          ))
-        )}
-      </div>
-    )
-  }
-
   const sections: Record<string, () => React.ReactElement> = {
-    pregled: renderPregled, analitika: renderAnalitika, nalog: renderNalog, usluge: renderUsluge,
-    zaposleni: renderZaposleni, lager: renderLager, termini: renderTermini,
-    recenzije: renderRecenzije,
-    stranica: renderStranica, lojalnost: renderLojalnost
+    pregled: renderPregled,
+    analitika: () => (
+      <AnalitikaTab
+        styles={dashboardStyles}
+        salon={salon}
+        usluge={usluge}
+        termini={termini}
+        rashodi={rashodi}
+        zaposleni={zaposleni}
+        preporuceneSalone={preporuceneSalone}
+        analitikaPeriod={analitikaPeriod}
+        setAnalitikaPeriod={setAnalitikaPeriod}
+        referalKopiran={referalKopiran}
+        setReferalKopiran={setReferalKopiran}
+        analitikaZaposleniDetaljKljuc={analitikaZaposleniDetaljKljuc}
+        setAnalitikaZaposleniDetaljKljuc={setAnalitikaZaposleniDetaljKljuc}
+        analitikaKlijentDetaljKljuc={analitikaKlijentDetaljKljuc}
+        setAnalitikaKlijentDetaljKljuc={setAnalitikaKlijentDetaljKljuc}
+        showNoviRashod={showNoviRashod}
+        setShowNoviRashod={setShowNoviRashod}
+        noviRashod={noviRashod}
+        setNoviRashod={setNoviRashod}
+        rashodGreska={rashodGreska}
+        setRashodGreska={setRashodGreska}
+        dodajRashod={dodajRashod}
+        obrisiRashod={obrisiRashod}
+      />
+    ),
+    nalog: renderNalog,
+    usluge: renderUsluge,
+    zaposleni: renderZaposleni,
+    lager: () => (
+      <LagerTab
+        styles={dashboardStyles}
+        lager={lager}
+        searchLager={searchLager}
+        setSearchLager={setSearchLager}
+        showNoviLager={showNoviLager}
+        setShowNoviLager={setShowNoviLager}
+        noviLager={noviLager}
+        setNoviLager={setNoviLager}
+        lagerGreska={lagerGreska}
+        setLagerGreska={setLagerGreska}
+        lagerPrijem={lagerPrijem}
+        setLagerPrijem={setLagerPrijem}
+        lagerPrijemGreska={lagerPrijemGreska}
+        setLagerPrijemGreska={setLagerPrijemGreska}
+        lagerPrijemLoading={lagerPrijemLoading}
+        dodajLager={dodajLager}
+        potvrdiPrijemZalihe={potvrdiPrijemZalihe}
+        obrisiLager={obrisiLager}
+      />
+    ),
+    termini: renderTermini,
+    recenzije: () => (
+      <RecenzijeTab
+        styles={dashboardStyles}
+        recenzije={recenzije}
+        setRecenzije={setRecenzije}
+        recenzijeLoading={recenzijeLoading}
+        recenzijaOdgovorId={recenzijaOdgovorId}
+        setRecenzijaOdgovorId={setRecenzijaOdgovorId}
+        recenzijaOdgovorText={recenzijaOdgovorText}
+        setRecenzijaOdgovorText={setRecenzijaOdgovorText}
+      />
+    ),
+    stranica: () => (
+      <StranicaTab
+        styles={dashboardStyles}
+        resolvedSlug={resolvedSlug}
+        qrLoading={qrLoading}
+        qrError={qrError}
+        qrDataUrl={qrDataUrl}
+        qrSvg={qrSvg}
+        preuzmiQrPng={preuzmiQrPng}
+        preuzmiQrSvg={preuzmiQrSvg}
+      />
+    ),
+    lojalnost: () => (
+      <LojalnostTab
+        styles={dashboardStyles}
+        sauvano={sauvano}
+        lojalnost={lojalnost}
+        setLojalnost={setLojalnost}
+        sacuvajLojalnost={sacuvajLojalnost}
+        crnaLista={crnaLista}
+        crnaRučnoTelefon={crnaRučnoTelefon}
+        setCrnaRučnoTelefon={setCrnaRučnoTelefon}
+        crnaRučnoIme={crnaRučnoIme}
+        setCrnaRučnoIme={setCrnaRučnoIme}
+        crnaRučnoLoading={crnaRučnoLoading}
+        crnaRučnoGreska={crnaRučnoGreska}
+        setCrnaRučnoGreska={setCrnaRučnoGreska}
+        dodajNaCrnuListu={dodajNaCrnuListu}
+        ukloniSaCrneListe={ukloniSaCrneListe}
+        crnaUkloniLoadingId={crnaUkloniLoadingId}
+      />
+    ),
   }
 
   // Ako nije autentifikovan - loading screen

@@ -199,15 +199,16 @@ export default function DemoDashboard() {
             <div style={cardStyle}>
               <h3 style={{ fontSize: '15px', fontWeight: 500, marginBottom: '14px' }}>✂️ Zaposleni</h3>
               {[
-                { name: 'Marija Petrović', role: 'Frizer', phone: '062/123-456' },
-                { name: 'Jelena Nikolić', role: 'Manikir', phone: '063/789-012' },
-                { name: 'Marko Jovanović', role: 'Frizer', phone: '061/345-678' },
+                { name: 'Marija Petrović', role: 'Frizer', phone: '062/123-456', schedule: 'Smjena: 08:00–16:00 · Pauza: 12:00–12:30' },
+                { name: 'Jelena Nikolić', role: 'Manikir', phone: '063/789-012', schedule: 'Smjena: 12:00–20:00 · Pauza: 16:00–16:30' },
+                { name: 'Marko Jovanović', role: 'Frizer', phone: '061/345-678', schedule: 'Smjena: po radnom vremenu salona' },
               ].map(z => (
                 <div key={z.name} style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '12px 0', borderTop: '0.5px solid rgba(255,255,255,.06)' }}>
                   <div style={{ width: '40px', height: '40px', borderRadius: '50%', background: 'rgba(212,175,55,.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '16px', flexShrink: 0 }}>✂️</div>
                   <div style={{ flex: 1 }}>
                     <div><strong>{z.name}</strong></div>
                     <div style={{ color: muted, fontSize: '12px' }}>{z.role} · {z.phone}</div>
+                    <div style={{ color: gold, fontSize: '11px', marginTop: '2px' }}>{z.schedule}</div>
                   </div>
                 </div>
               ))}

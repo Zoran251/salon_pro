@@ -1,103 +1,57 @@
 import { Metadata } from 'next'
 import Link from 'next/link'
+import React from 'react'
 
 export const metadata: Metadata = {
   title: 'Pravila privatnosti | Salon Pro',
-  description: 'Pravila privatnosti i zaštite podataka aplikacije Salon Pro.',
+  description:
+    'Pravila privatnosti i zaštite podataka platforme Salon Pro za Srbiju, Bosnu i Hercegovinu i EU (GDPR).',
 }
 
-const PRIVACY_CONTENT = `
-<h2>1. Ko smo mi</h2>
-<p><strong>Salon Pro</strong> (operator platforme) je poduzeće registrovano u Bosni i Hercegovini / Republici Srbiji. Kontakt: <a href="mailto:privacy@salonpro.com" style="color:#d4af37">privacy@salonpro.com</a>.</p>
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section style={{ marginBottom: '28px' }}>
+      <h2
+        style={{
+          fontSize: '18px',
+          fontWeight: 600,
+          color: '#d4af37',
+          marginBottom: '10px',
+          fontFamily: 'Georgia, serif',
+        }}
+      >
+        {title}
+      </h2>
+      <div style={{ fontSize: '14.5px', lineHeight: 1.75, color: 'rgba(245,240,232,0.85)' }}>{children}</div>
+    </section>
+  )
+}
 
-<h2>2. Kako važe ova pravila</h2>
-<p>Ova Pravila privatnosti primjenjuju se na sve osobne podatke koje prikupljamo, obrađujemo i čuvamo kada koristite Salon Pro aplikaciju (dashboard za vlasnike i javnu landing stranicu za klijente).</p>
+function SubTitle({ children }: { children: React.ReactNode }) {
+  return (
+    <h3
+      style={{
+        fontSize: '15px',
+        fontWeight: 600,
+        color: '#f5f0e8',
+        marginTop: '14px',
+        marginBottom: '8px',
+      }}
+    >
+      {children}
+    </h3>
+  )
+}
 
-<h2>3. Koje podatke prikupljamo</h2>
-<h3>Od vlasnika salona (kontrolera):</h3>
-<ul>
-<li>Podaci naloga: ime, email, telefon, grad, tip salona, lozinka (heširana).</li>
-<li>Podaci salona: naziv, slug, adresa, radno vrijeme, logo, boje, opis, usluge (naziv, cijena, trajanje), zaposleni (ime, uloga, telefon, slika), lager (artikli, količine).</li>
-<li>Finansijski podaci: pretplata, fakture, referal kodovi.</li>
-<li>Tehnički podaci: IP adresa, user agent, logovi pristupa, push subscription token.</li>
-</ul>
-
-<h3>Od klijenata salona (kako prikuplja vlasnik, mi smo procesor):</h3>
-<ul>
-<li>Ime, telefon, email (opciono), napomena prilikom zakazivanja.</li>
-<li>Historija termina (datum, usluga, zaposleni, status).</li>
-<li>Recenzije (ocjena, komentar, datum).</li>
-<li>Lojalnost podaci (broj posjeta, postignuti nagrade).</li>
-<li>Crna lista (razlog, datum unosa).</li>
-</ul>
-
-<h2>4. Pravna osnova (GDPR Art. 6)</h2>
-<ul>
-<li><strong>Ugovor (Art. 6.1.b)</strong> – obrada za zakazivanje termina, upravljanje nalogom, fakturisanje.</li>
-<li><strong>Zakonski obaveza (Art. 6.1.c)</strong> – evidentiranje faktura, računovodstvo.</li>
-<li><strong>Legitiman interes (Art. 6.1.f)</strong> – analitika, sigurnost, prevara (crna lista), poboljšanje usluge.</li>
-<li><strong>Pristanak (Art. 6.1.a)</strong> – marketing emailovi (opciono, odvojen checkbox), push notifikacije.</li>
-</ul>
-
-<h2>5. Kako koristimo podatke</h2>
-<ul>
-<li>Omogućavanje rada aplikacije (dashboard, landing page, zakazivanje).</li>
-<li>Slanje automatskih podsjetnika (email, push) za termine.</li>
-<li>Analitika i izvještaji za vlasnika salona.</li>
-<li>Zaštita od prevara i zloupotreba (crna lista, rate limiting).</li>
-<li>Tehnička podrška i razvoja proizvoda.</li>
-</ul>
-
-<h2>6. Dijeljenje sa trećim stranama (procesori)</h2>
-<p>Dijelimo podatke <strong>isključivo</strong> sa sljedećim procesorima na osnovu Ugovora o obradi podataka (DPA):</p>
-<ul>
-<li><strong>Supabase (PostgreSQL, Auth, Storage)</strong> – baza podataka, autentikacija, čuvanje slika. Serveri u EU (Frankfurt/Paris).</li>
-<li><strong>Vercel</strong> – hosting aplikacije. Serveri u EU.</li>
-<li><strong>Resend / SendGrid</strong> – transakcijski emailovi (potvrda registracije, podsjetnici).</li>
-<li><strong>Firebase Cloud Messaging (Google)</strong> – push notifikacije. Tokeni se šalju na Google servere.</li>
-<li><strong>Stripe</strong> – plaćanja (ako je omogućen). Mi ne vidimo kartične brojeve.</li>
-</ul>
-
-<h2>7. Meždunarodni transferi</h2>
-<p>Svi procesori imaju servere u EU ili nude Standardne ugovorne klauzule (SCC) za transfer u SAD. Ne prenašamo podatke u zemlje bez adekvatne zaštite.</p>
-
-<h2>8. Čuvanje podataka</h2>
-<ul>
-<li>Podaci naloga salona: dok je nalog aktivan + 5 godina nakon zatvaranja (računovodstveni propisi).</li>
-<li>Podaci klijenata: dok vlasnik ne zatraži brisanje ili dok salon ne prestane sa radom + zakonski ročni.</li>
-<li>Logovi pristupa: 12 mjeseci.</li>
-<li>Backup-i: 30 dana (automatski, Supabase Point-in-Time Recovery).</li>
-</ul>
-
-<h2>9. Vaša prava (GDPR Art. 15–22)</h2>
-<p>Kao <strong>vlasnik salona</strong> (kontroler): imate pravo na pristup, ispravku, brisanje ("zaboravi me"), ograničenje, prenosivost, pritužbu nadležnom organu (npr. AZOP u BiH, Komisija za zaštitu ličnih podataka u RS).</p>
-<p>Kao <strong>klijent salona</strong>: obratite se vlasniku salona (kontroleru). Mi ćemo pomoći vlasniku da ispuni vaš zahtjev u roku od 30 dana.</p>
-
-<h2>10. Sigurnost</h2>
-<ul>
-<li>TLS 1.2+ za sve veze (HTTPS, HSTS).</li>
-<li>Row Level Security (RLS) u bazi – salon vidi samo svoje podatke.</li>
-<li>Service role ključ samo na serveru (nikada u browseru).</li>
-<li>bcrypt za lozinke, JWT za sesije (httpOnly, secure, sameSite cookies).</li>
-<li>Enkripcija na odmahu (Supabase default, AES-256).</li>
-</ul>
-
-<h2>11. Kolačići (Cookies)</h2>
-<ul>
-<li><strong>Neophodni</strong>: sesija (auth), CSRF token – bez njih ne radi aplikacija.</li>
-<li><strong>Funkcionalni</strong>: push subscription, preferencije jezika/teme.</li>
-<li><strong>Analitički</strong>: ne koristimo Google Analytics / Matomo / treće stranice za tracking. Sva analitika je first-party.</li>
-</ul>
-
-<h2>12. Djeca</h2>
-<p>Aplikacija nije namenjena osobama mlađim od 16 godina. Ne prikupljamo svjesno podatke djece. Ako vlasnik salonu unese podatke djeteta (npr. za tretman), odgovoran je za dobijanje pristanka roditelja/staratelja.</p>
-
-<h2>13. Promjene ovih Pravila</h2>
-<p>Obavještavamo emailom 30 dana unaprijed o materijalnim promjenama. Verzija i datum ažuriranja su vidljivi na vrhu ove stranice.</p>
-
-<h2>14. Kontakt DPO / za privatnost</h2>
-<p>Za sve zahtjeve vezane za privatnost: <a href="mailto:privacy@salonpro.com" style="color:#d4af37">privacy@salonpro.com</a>. Odgovaramo u roku od 30 dana (GDPR Art. 12).</p>
-`
+function BulletList({ items }: { items: React.ReactNode[] }) {
+  return (
+    <ul style={{ paddingLeft: '20px', margin: '8px 0 12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      {items.map((item, idx) => (
+        <li key={idx}>{item}</li>
+      ))}
+    </ul>
+  )
+}
 
 export default function PrivacyPage() {
   const GOLD = '#d4af37'
@@ -109,21 +63,371 @@ export default function PrivacyPage() {
         a:hover{color:#d4af37}
       `}</style>
 
-      <nav style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '18px 48px', borderBottom: '0.5px solid rgba(212,175,55,.2)', background: 'rgba(10,10,10,.97)', position: 'sticky', top: 0, zIndex: 100 }}>
-        <Link href="/" style={{ fontSize: '22px', fontWeight: 500, background: 'linear-gradient(90deg,#d4af37,#f5e17a,#d4af37)', backgroundSize: '200% auto', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', animation: 'shimmer 3s linear infinite', textDecoration: 'none' }}>SalonPro</Link>
-        <Link href="/" style={{ fontSize: '14px', color: 'rgba(245,240,232,.5)', textDecoration: 'none' }}>← Nazad na početnu</Link>
+      <nav
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          padding: '18px 48px',
+          borderBottom: '0.5px solid rgba(212,175,55,.2)',
+          background: 'rgba(10,10,10,.97)',
+          position: 'sticky',
+          top: 0,
+          zIndex: 100,
+        }}
+      >
+        <Link
+          href="/"
+          style={{
+            fontSize: '22px',
+            fontWeight: 500,
+            background: 'linear-gradient(90deg,#d4af37,#f5e17a,#d4af37)',
+            backgroundSize: '200% auto',
+            WebkitBackgroundClip: 'text',
+            WebkitTextFillColor: 'transparent',
+            animation: 'shimmer 3s linear infinite',
+            textDecoration: 'none',
+          }}
+        >
+          SalonPro
+        </Link>
+        <Link href="/" style={{ fontSize: '14px', color: 'rgba(245,240,232,.5)', textDecoration: 'none' }}>
+          ← Nazad na početnu
+        </Link>
       </nav>
 
-      <div style={{ maxWidth: '800px', margin: '0 auto', padding: '60px 24px 100px' }}>
-        <h1 style={{ fontSize: 'clamp(28px,5vw,44px)', fontWeight: 700, fontFamily: 'Georgia,serif', color: '#f5f0e8', marginBottom: '8px' }}>
+      <div style={{ maxWidth: '820px', margin: '0 auto', padding: '60px 24px 100px' }}>
+        <h1
+          style={{
+            fontSize: 'clamp(28px,5vw,44px)',
+            fontWeight: 700,
+            fontFamily: 'Georgia,serif',
+            color: '#f5f0e8',
+            marginBottom: '8px',
+          }}
+        >
           Pravila privatnosti
         </h1>
-        <p style={{ color: 'rgba(245,240,232,0.4)', marginBottom: '40px', fontSize: '15px' }}>
-          Zadnje ažuriranje: 25. august 2026.
+        <p style={{ color: 'rgba(245,240,232,0.45)', marginBottom: '36px', fontSize: '14px' }}>
+          Verzija 3 · Poslednje ažuriranje: 8. decembar 2026.
         </p>
 
-        <div style={{ background: '#111', border: '0.5px solid rgba(212,175,55,.15)', borderRadius: '20px', padding: '48px', lineHeight: 1.8, color: 'rgba(245,240,232,0.85)' }}>
-          <div dangerouslySetInnerHTML={{ __html: PRIVACY_CONTENT }} />
+        <div
+          style={{
+            background: '#111',
+            border: '0.5px solid rgba(212,175,55,.15)',
+            borderRadius: '20px',
+            padding: 'clamp(24px, 5vw, 48px)',
+          }}
+        >
+          <Section title="1. Operator platforme i teritorijalna primena">
+            <p>
+              Platformu <strong>Salon Pro</strong> („mi“, „platforma“) razvija i održava osnivač platforme kao fizičko
+              lice za potrebe salona i njihovih klijenata prvenstveno na tržištu <strong>Republike Srbije</strong> i{' '}
+              <strong>Bosne i Hercegovine</strong>, sa tehničkom i pravnom arhitekturom usklađenom sa{' '}
+              <strong>Opštom uredbom o zaštiti podataka Evropske unije (GDPR — Uredba (EU) 2016/679)</strong> radi
+              podrške poslovanju i širenju na tržište Evropske unije.
+            </p>
+            <p style={{ marginTop: '10px' }}>
+              Obrada ličnih podataka vrši se u skladu sa Zakonom o zaštiti podataka o ličnosti Republike Srbije, Zakonom
+              o zaštiti ličnih podataka Bosne i Hercegovine i odredbama GDPR-a. Kontakt za pitanja privatnosti:{' '}
+              <a href="mailto:privacy@salonpro.com" style={{ color: GOLD }}>
+                privacy@salonpro.com
+              </a>
+              .
+            </p>
+          </Section>
+
+          <Section title="2. Obuhvat i uloge u obradi podataka">
+            <p>
+              Ova Pravila privatnosti odnose se na sve delove platforme Salon Pro: početnu prezentaciju i kontakt formu,
+              kontrolnu tablu za vlasnike salona (Dashboard), javne stranice salona za online zakazivanje, korisnički
+              portal za kupce, kao i prateća obaveštenja i administrativne alate.
+            </p>
+            <BulletList
+              items={[
+                <>
+                  <strong>Podaci vlasnika salona i posetilaca platforme</strong>: Salon Pro nastupa kao{' '}
+                  <strong>rukovalac (kontrolor)</strong> podataka.
+                </>,
+                <>
+                  <strong>Podaci klijenata pojedinačnog salona</strong> (zakazani termini, beleške, lojalnost u okviru tog
+                  salona): vlasnik salona je <strong>rukovalac (kontrolor)</strong>, dok je Salon Pro tehnički{' '}
+                  <strong>obrađivač (procesor)</strong> podataka.
+                </>,
+                <>
+                  <strong>Jedinstveni nalog kupca i zaštita od zloupotreba</strong>: Salon Pro upravlja jedinstvenim
+                  kupac-nalogom za prijavu kod više salona i mehanizmom zaštite od zloupotreba termina (crna lista).
+                  Saloni imaju uvid <strong>isključivo u sopstvene blokirane klijente</strong> — podaci o blokiranim
+                  kupcima ne dele se između različitih salona.
+                </>,
+              ]}
+            />
+          </Section>
+
+          <Section title="3. Koje podatke prikupljamo">
+            <SubTitle>Od vlasnika salona i osoblja</SubTitle>
+            <BulletList
+              items={[
+                <>
+                  <strong>Podaci naloga i autentifikacije</strong>: ime/naziv, email adresa, telefon, grad, kategorija
+                  salona, lozinka (isključivo u kriptografski heširanom obliku), podaci o sesiji i MFA verifikaciji.
+                </>,
+                <>
+                  <strong>Profil i podešavanja salona</strong>: javni link (slug), adresa, radno vreme po danima, opcija
+                  automatske potvrde termina, logo, brend boje, opis i galerija fotografija radova.
+                </>,
+                <>
+                  <strong>Poslovna evidencija</strong>: cenovnik i opis usluga (uključujući valutu i opcione fotografije),
+                  spisak zaposlenih (ime, uloga, opciona fotografija), lager i normativi potrošnje materijala po usluzi,
+                  evidencija rashoda i analitika prihoda/profita.
+                </>,
+                <>
+                  <strong>Pretplate i preporuke (referal program)</strong>: izabrani paket, status pretplate, jedinstveni
+                  referal kod i evidencija preporučenih salona.
+                </>,
+              ]}
+            />
+
+            <SubTitle>Od klijenata salona (kupaca)</SubTitle>
+            <BulletList
+              items={[
+                <>
+                  <strong>Profil i zakazivanje</strong>: ime i prezime, broj telefona, opciona email adresa, napomena uz
+                  termin, izabrana usluga, izabrani zaposleni, datum i vreme termina, status termina i istorija izmena
+                  ili otkazivanja.
+                </>,
+                <>
+                  <strong>Program lojalnosti i recenzije</strong>: broj potvrđenih poseta i napredak ka nagradi (odvojeno
+                  za svaki salon), ocene (1–5), komentari i odgovori salona na recenzije.
+                </>,
+                <>
+                  <strong>Zaštita termina (postepena crna lista i žalbe)</strong>: broj telefona, ime (opciono), razlog
+                  unosa (nedolazak na termin, vrlo kasno otkazivanje ili ručni unos od strane salona), nivo i rok trajanja
+                  blokade (1. prekršaj: 7 dana; 2. prekršaj: 1 mesec; 3. prekršaj: trajna blokada), kao i eventualni
+                  tekst žalbe upućene administratoru.
+                </>,
+              ]}
+            />
+
+            <SubTitle>Od posetilaca i kontakt forme</SubTitle>
+            <BulletList
+              items={[
+                <>
+                  <strong>Kontakt poruke</strong>: ime, email adresa i tekst poruke poslat putem kontakt forme na
+                  početnoj stranici.
+                </>,
+                <>
+                  <strong>Tehnički i bezbednosni podaci</strong>: IP adresa (isključivo za zaštitu od prekomernih
+                  zahteva — rate limiting), user agent, revizioni logovi bezbednosnih događaja i pretplate za push
+                  obaveštenja (Web Push subscription / FCM token).
+                </>,
+              ]}
+            />
+          </Section>
+
+          <Section title="4. Pravna osnova obrade (GDPR član 6)">
+            <BulletList
+              items={[
+                <>
+                  <strong>Izvršenje ugovora (član 6.1.b)</strong>: registracija naloga, održavanje javne stranice salona,
+                  zakazivanje, izmena i potvrda termina, vođenje evidencije usluga, osoblja, lagera i lojalnosti.
+                </>,
+                <>
+                  <strong>Zakonska obaveza (član 6.1.c)</strong>: ispunjavanje poreskih, računovodstvenih i zakonskih
+                  obaveza kada postoje komercijalne transakcije ili zvanični zahtevi nadležnih organa.
+                </>,
+                <>
+                  <strong>Legitimni interes (član 6.1.f)</strong>: bezbednost platforme, sprečavanje lažnih rezervacija i
+                  zloupotreba (crna lista, rate limiting, audit log), poslovna analitika za vlasnike salona i unapređenje
+                  stabilnosti aplikacije.
+                </>,
+                <>
+                  <strong>Pristanak (član 6.1.a)</strong>: slanje push obaveštenja u pregledaču ili na uređaju (isključivo
+                  kada korisnik sam klikne i odobri dozvolu) i objava recenzije ili komunikacija putem kontakt forme.
+                </>,
+              ]}
+            />
+          </Section>
+
+          <Section title="5. Kako koristimo podatke i funkcije aplikacije">
+            <BulletList
+              items={[
+                <>Prikaz ponude salona, slobodnih termina u realnom vremenu i omogućavanje zakazivanja.</>,
+                <>
+                  Slanje potvrda, izmena, otkazivanja i automatskih podsetnika pred termin (oko 1 sat pre termina) putem
+                  obaveštenja u aplikaciji, Web Push / FCM poruka i transakcijskih emailova.
+                </>,
+                <>
+                  Automatsko umanjenje stanja lagera pri potvrdi termina (kada je normativ podešen), obračun prihoda,
+                  rashoda, profita i učinka po zaposlenima i vernim klijentima.
+                </>,
+                <>
+                  Obračun lojalnosti po pojedinačnom salonu uz jedinstveni nalog kupca, primenu postepenih pravila zaštite
+                  od kasnog otkazivanja ili nedolaska (7 dana → 1 mesec → trajno), mogućnost da salon ukloni blokadu
+                  svog klijenta i obradu žalbi kupaca od strane administratora na svakom nivou blokade.
+                </>,
+                <>Generisanje QR koda za javnu stranicu salona (lokalno u pregledaču, bez slanja podataka trećim licima).</>,
+              ]}
+            />
+          </Section>
+
+          <Section title="6. Treće strane (obrađivači) i buduće kartično plaćanje">
+            <p>
+              Podatke ne prodajemo niti iznajmljujemo. Tehničku obradu poveravamo isključivo sledećim pouzdanim
+              partnerima i servisima u skladu sa ugovorima o obradi podataka (DPA):
+            </p>
+            <BulletList
+              items={[
+                <>
+                  <strong>Supabase (PostgreSQL, Auth, RLS)</strong> — baza podataka, autentifikacija i izolacija podataka
+                  po salonu/korisniku (EU regioni / standardne ugovorne klauzule).
+                </>,
+                <>
+                  <strong>Cloud hosting infrastruktura (Vercel)</strong> — izvršavanje aplikacije, server-side API ruta
+                  i zakazanih podsetnika (cron poslovi).
+                </>,
+                <>
+                  <strong>Resend</strong> — isporuka transakcijskih emailova i obaveštenja iz kontakt forme.
+                </>,
+                <>
+                  <strong>Web Push (VAPID) i Firebase Cloud Messaging (Google FCM)</strong> — isporuka push obaveštenja u
+                  pregledaču i na uređajima za korisnike koji su dali pristanak.
+                </>,
+                <>
+                  <strong>Twilio (WhatsApp)</strong> — opciona hitna obaveštenja administratoru ili salonu prilikom
+                  promena ili otkazivanja termina.
+                </>,
+                <>
+                  <strong>Google Maps Embed</strong> — prikaz mape lokacije na javnoj stranici salona kada salon upiše
+                  adresu ili grad.
+                </>,
+                <>
+                  <strong>Kartično plaćanje i buduća monetizacija (u pripremi)</strong>: kartično plaćanje u ovom
+                  trenutku <strong>nije aktivirano</strong> jer osnivač platforme kao fizičko lice razmatra održiv i
+                  zakonit model monetizacije i naplate. Kada online kartično plaćanje bude uvedeno (npr. putem
+                  licenciranog PCI-DSS procesora plaćanja kao što je Stripe ili ovlašćenog lokalnog PSP partnera),
+                  platne kartice će se obrađivati direktno kod procesora — <strong>Salon Pro nikada neće videti,
+                  obrađivati niti čuvati brojeve platnih kartica, CVV kodove niti bankovne podatke</strong>.
+                </>,
+              ]}
+            />
+          </Section>
+
+          <Section title="7. Međunarodni prenosi podataka">
+            <p>
+              Primarna infrastruktura baze podataka nalazi se u okviru Evropskog ekonomskog prostora (EU) ili kod
+              dobavljača koji obezbeđuju Standardne ugovorne klauzule (SCC) i adekvatne tehničke mere zaštite u skladu
+              sa GDPR-om i lokalnim propisima Srbije i BiH.
+            </p>
+          </Section>
+
+          <Section title="8. Rokovi čuvanja podataka">
+            <BulletList
+              items={[
+                <>
+                  <strong>Podaci naloga salona i kupaca</strong>: čuvaju se dok je nalog aktivan ili dok korisnik odnosno
+                  vlasnik salona ne zatraži brisanje.
+                </>,
+                <>
+                  <strong>Finansijska i pretplatnička evidencija</strong>: u slučaju naplatnih transakcija čuva se u
+                  skladu sa važećim poreskim i računovodstvenim propisima (do 5 godina).
+                </>,
+                <>
+                  <strong>Revizioni i bezbednosni logovi</strong>: do 12 meseci radi zaštite od zloupotreba i analize
+                  incidenata.
+                </>,
+                <>
+                  <strong>Automatske sigurnosne kopije (backup)</strong>: rotiraju se ciklično u okviru infrastructure
+                  baze podataka (do 30 dana).
+                </>,
+              ]}
+            />
+          </Section>
+
+          <Section title="9. Vaša prava">
+            <p>
+              U skladu sa važećim propisima u Republici Srbiji, Bosni i Hercegovini i GDPR-om (članovi 15–22), imate pravo
+              na pristup podacima, ispravku netačnih podataka, brisanje („pravo na zaborav“), ograničenje obrade,
+              prenosivost podataka, ljudsku proveru odluke i prigovor na obradu zasnovanu na legitimnom interesu, kao i
+              opoziv datog pristanka za push obaveštenja u bilo kom trenutku.
+            </p>
+            <p style={{ marginTop: '10px' }}>
+              U slučaju blokade naloga (1. nivo – 7 dana, 2. nivo – 1 mesec ili 3. nivo – trajna blokada), kupac na
+              svakom nivou ima direktno pravo da u aplikaciji podnese <strong>žalbu administratoru</strong> radi ljudske
+              provere i eventualnog brisanja blokade, a i sam salon može u svakom trenutku ukloniti blokadu svog
+              klijenta. Zahteve u vezi sa terminima možete uputiti direktno salonu ili nama na{' '}
+              <a href="mailto:privacy@salonpro.com" style={{ color: GOLD }}>
+                privacy@salonpro.com
+              </a>
+              , a mi ćemo odgovoriti u roku od najkasnije 30 dana. Takođe imate pravo podnošenja pritužbe nadležnom
+              nadzornom organu (Povereniku za informacije od javnog značaja i zaštitu podataka o ličnosti u Srbiji,
+              Agenciji za zaštitu ličnih podataka u BiH ili nadležnom telu u EU).
+            </p>
+          </Section>
+
+          <Section title="10. Bezbednosne mere">
+            <BulletList
+              items={[
+                <>Šifrovani prenos svih podataka putem HTTPS / TLS protokola i bezbednosnih HTTP zaglavlja.</>,
+                <>Row Level Security (RLS) politike u bazi tako da svaki salon i kupac pristupa isključivo svojim podacima.</>,
+                <>Kriptografsko heširanje lozinki i sigurno čuvanje serverskih ključeva isključivo na serveru.</>,
+                <>Ograničavanje broja zahteva (rate limiting) i reviziono beleženje osetljivih izmena.</>,
+                <>Enkripcija podataka u mirovanju na nivou baze podataka (AES-256).</>,
+              ]}
+            />
+          </Section>
+
+          <Section title="11. Kolačići, localStorage i Service Worker">
+            <BulletList
+              items={[
+                <>
+                  <strong>Neophodni kolačići i sesija</strong>: tokeni za prijavu i sigurnosni oporavak sesije bez kojih
+                  prijava i rezervacija ne mogu funkcionisati.
+                </>,
+                <>
+                  <strong>Lokalna memorija pregledača (localStorage)</strong>: pamćenje statusa poslednjeg zahteva za
+                  termin na javnoj stranici salona i stanja prijave radi bržeg učitavanja.
+                </>,
+                <>
+                  <strong>Service Worker</strong>: registruje se isključivo za prijem Web Push obaveštenja kada to
+                  korisnik zatraži.
+                </>,
+                <>
+                  <strong>Bez oglasnog praćenja</strong>: ne koristimo kolačiće trećih strana za oglašavanje niti alate
+                  poput Google Analytics-a.
+                </>,
+              ]}
+            />
+          </Section>
+
+          <Section title="12. Maloletna lica">
+            <p>
+              Platforma nije namenjena samostalnom korišćenju od strane osoba mlađih od 16 godina. Ukoliko salon unosi
+              podatke maloletnog lica radi pružanja usluge, vlasnik salona je odgovoran za pribavljanje saglasnosti
+              roditelja ili zakonskog staratelja.
+            </p>
+          </Section>
+
+          <Section title="13. Izmene pravila i kontakt">
+            <p>
+              Ova Pravila privatnosti mogu biti povremeno ažurirana kako bi pratila nove funkcionalnosti (uključujući
+              buduće uvođenje platnog procesora) ili zakonske promene. O značajnim izmenama registrovane korisnike
+              obaveštavamo putem emaila ili obaveštenja u aplikaciji, a datum poslednje verzije uvek je istaknut na vrhu
+              stranice.
+            </p>
+            <p style={{ marginTop: '10px' }}>
+              Kontakt za privatnost:{' '}
+              <a href="mailto:privacy@salonpro.com" style={{ color: GOLD }}>
+                privacy@salonpro.com
+              </a>{' '}
+              ili putem{' '}
+              <Link href="/#contact" style={{ color: GOLD }}>
+                kontakt forme
+              </Link>
+              .
+            </p>
+          </Section>
         </div>
 
         <div style={{ marginTop: '40px', textAlign: 'center' }}>
@@ -133,7 +437,15 @@ export default function PrivacyPage() {
         </div>
       </div>
 
-      <footer style={{ borderTop: '0.5px solid rgba(212,175,55,.1)', padding: '24px', textAlign: 'center', color: 'rgba(245,240,232,.25)', fontSize: '12px' }}>
+      <footer
+        style={{
+          borderTop: '0.5px solid rgba(212,175,55,.1)',
+          padding: '24px',
+          textAlign: 'center',
+          color: 'rgba(245,240,232,.25)',
+          fontSize: '12px',
+        }}
+      >
         © {new Date().getFullYear()} SalonPro. Sva prava zadržana.
       </footer>
     </main>

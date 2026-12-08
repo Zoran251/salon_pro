@@ -10,6 +10,13 @@ import {
   formatDatumVrijemeBelgrad,
   naivniBelgradDatumVremeUUtcIso,
 } from '@/lib/termin-belgrade-vreme'
+import {
+  buildBlockedCustomerMessage,
+  fetchLatestAppeal,
+  resolveActiveBlacklistStatus,
+  signAppealToken,
+} from '@/lib/blacklist'
+import { checkEmployeeShiftAndBreak, parseTimeToMinutes } from '@/lib/zaposleni-schedule'
 
 export const dynamic = 'force-dynamic'
 
@@ -37,7 +44,9 @@ function isMissingRpcFunction(message: string): boolean {
   return /function .* does not exist|Could not find the function/i.test(message)
 }
 
-function classifyTerminPoslovnaGreška(msg: string): 'radno' | 'preklapanje' | null {
+function classifyTerminPoslovnaGreška(msg: string): 'radno' | 'van_smjene' | 'pauza' | 'preklapanje' | null {
+  if (/PAUZA_ZAPOSLENI/i.test(msg)) return 'pauza'
+  if (/RADNO_VREME_ZAPOSLENI/i.test(msg)) return 'van_smjene'
   if (/RADNO_VREME/i.test(msg)) return 'radno'
   if (/SLOT_ZAUZET/i.test(msg)) return 'preklapanje'
   return null
@@ -90,6 +99,38 @@ async function pronadjiAlternativneTermine(
     const zatvorenoMin = dh * 60 + (dm || 0)
     if (zatvorenoMin <= otvorenoMin) return []
 
+    let effectiveOpenMin = otvorenoMin
+    let effectiveCloseMin = zatvorenoMin
+    let breakOdMin: number | null = null
+    let breakDoMin: number | null = null
+
+    if (zaposleni_id) {
+      const empRes: any = await supabase
+        .from('zaposleni')
+        .select('aktivan, smjena_od, smjena_do, pauza_od, pauza_do')
+        .eq('id', zaposleni_id)
+        .eq('salon_id', salon_id)
+        .maybeSingle()
+      const emp: any = !empRes?.error ? empRes?.data : null
+      if (emp) {
+        if (emp.aktivan === false) return []
+        const sOd = parseTimeToMinutes(emp.smjena_od)
+        const sDo = parseTimeToMinutes(emp.smjena_do)
+        if (sOd !== null && sDo !== null) {
+          if (sDo <= sOd) return []
+          effectiveOpenMin = Math.max(effectiveOpenMin, sOd)
+          effectiveCloseMin = Math.min(effectiveCloseMin, sDo)
+          if (effectiveCloseMin <= effectiveOpenMin) return []
+        }
+        const pOd = parseTimeToMinutes(emp.pauza_od)
+        const pDo = parseTimeToMinutes(emp.pauza_do)
+        if (pOd !== null && pDo !== null && pDo > pOd) {
+          breakOdMin = pOd
+          breakDoMin = pDo
+        }
+      }
+    }
+
     // Dohvati trajanje usluge (podrazumijevano 30min)
     let trajanje = 30
     if (usluga_id) {
@@ -125,6 +166,9 @@ async function pronadjiAlternativneTermine(
     const { data: appointments }: { data: any[] | null } = await query as any
 
     const bookedRanges: { start: number; end: number }[] = []
+    if (breakOdMin !== null && breakDoMin !== null) {
+      bookedRanges.push({ start: breakOdMin, end: breakDoMin })
+    }
     if (appointments) {
       for (const apt of appointments) {
         const d = new Date(apt.datum_vrijeme)
@@ -135,7 +179,12 @@ async function pronadjiAlternativneTermine(
     }
 
     const alternatives: { time: string; diff: number }[] = []
-    for (let m = otvorenoMin; m + trajanje <= zatvorenoMin; m += 30) {
+    let m = effectiveOpenMin
+    while (m + trajanje <= effectiveCloseMin) {
+      if (breakOdMin !== null && breakDoMin !== null && m < breakDoMin && m + trajanje > breakOdMin) {
+        m = breakDoMin
+        continue
+      }
       const slotEnd = m + trajanje
       const preklapaSe = bookedRanges.some(b => m < b.end && slotEnd > b.start)
       if (!preklapaSe) {
@@ -144,6 +193,7 @@ async function pronadjiAlternativneTermine(
         const time = `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`
         alternatives.push({ time, diff: Math.abs(m - requestedMin) })
       }
+      m += 30
     }
 
     alternatives.sort((a, b) => a.diff - b.diff)
@@ -376,24 +426,58 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: blockedPhone, error: rpcPhoneErr } = await userClient.rpc('je_telefon_blokiran', {
-      p_telefon: telefonKlijenta,
-    })
-    if (!rpcPhoneErr && blockedPhone === true) {
-      return NextResponse.json(
-        { error: 'Zakazivanje nije moguće: ovaj broj telefona je na crnoj listi.' },
-        { status: 403 }
-      )
-    }
+    const srvForBl = getServerSupabaseClient()
+    if (srvForBl) {
+      const blStatus = await resolveActiveBlacklistStatus(srvForBl, {
+        authUserId,
+        telefon: telefonKlijenta,
+      })
+      if (blStatus.blocked) {
+        const latestAppeal = await fetchLatestAppeal(srvForBl, {
+          blacklistId: blStatus.blacklist_id,
+          authUserId,
+          telefon: blStatus.telefon || telefonKlijenta,
+        })
+        const appealToken = signAppealToken({
+          uid: authUserId,
+          blacklist_id: blStatus.blacklist_id ?? null,
+          telefon: blStatus.telefon || telefonKlijenta,
+          ime: blStatus.ime || imeKlijenta,
+          email: (typeof email === 'string' && email.trim() ? email.trim() : userRes.user.email || '') || null,
+          salon_id: blStatus.salon_id ?? String(salon_id),
+          nivo: blStatus.nivo ?? 1,
+          razlog_blokade: blStatus.razlog ?? null,
+        })
+        return NextResponse.json(
+          {
+            error: buildBlockedCustomerMessage(blStatus),
+            blacklist_status: blStatus,
+            appeal_token: appealToken,
+            latest_appeal: latestAppeal,
+          },
+          { status: 403 }
+        )
+      }
+    } else {
+      const { data: blockedPhone, error: rpcPhoneErr } = await userClient.rpc('je_telefon_blokiran', {
+        p_telefon: telefonKlijenta,
+      })
+      if (!rpcPhoneErr && blockedPhone === true) {
+        return NextResponse.json(
+          { error: 'Zakazivanje nije moguće: ovaj broj telefona je privremeno ili trajno blokiran.' },
+          { status: 403 }
+        )
+      }
 
-    const { data: blockedAuth, error: rpcAuthErr } = await userClient.rpc('je_auth_blokiran', {
-      p_uid: authUserId,
-    })
-    if (!rpcAuthErr && blockedAuth === true) {
-      return NextResponse.json(
-        { error: 'Zakazivanje nije moguće: vaš nalog je na crnoj listi.' },
-        { status: 403 }
-      )
+      const { data: blockedAuth, error: rpcAuthErr } = await userClient.rpc('je_auth_blokiran', {
+        p_uid: authUserId,
+      })
+      if (!rpcAuthErr && blockedAuth === true) {
+        return NextResponse.json(
+          { error: 'Zakazivanje nije moguće: vaš nalog je privremeno ili trajno blokiran.' },
+          { status: 403 }
+        )
+      }
     }
 
     const { data: clientIdRaw, error: clientRpcError } = await userClient.rpc('link_salon_client', {
@@ -440,6 +524,57 @@ export async function POST(request: Request) {
         .eq('id', salon_id)
         .single()
       salonCfg = data as { auto_confirm: boolean; naziv: string } | null
+    }
+
+    // Provera smjene i pauze zaposlenog na serveru (odbrana i kad SQL migracija još nije pokrenuta)
+    const zapId = zaposleni_id && String(zaposleni_id).trim() ? String(zaposleni_id).trim() : null
+    if (zapId) {
+      const lookupClient = srvClient || userClient
+      const { data: empData, error: empErr } = await lookupClient
+        .from('zaposleni')
+        .select('id, aktivan, smjena_od, smjena_do, pauza_od, pauza_do')
+        .eq('id', zapId)
+        .eq('salon_id', salon_id)
+        .maybeSingle()
+
+      if (!empErr && empData) {
+        if (empData.aktivan === false) {
+          return NextResponse.json(
+            { error: 'Izabrani zaposleni trenutno nije dostupan za zakazivanje.' },
+            { status: 409 },
+          )
+        }
+        let uslugaTrajanje = 30
+        if (uslugaIdZaObavestenje) {
+          const { data: uRow } = await lookupClient
+            .from('usluge')
+            .select('trajanje')
+            .eq('id', uslugaIdZaObavestenje)
+            .eq('salon_id', salon_id)
+            .maybeSingle()
+          if (uRow?.trajanje) {
+            uslugaTrajanje = Math.max(5, Math.min(480, Number(uRow.trajanje)))
+          }
+        }
+        const schedCheck = checkEmployeeShiftAndBreak(datumVrijemeStr, uslugaTrajanje, empData)
+        if (!schedCheck.ok) {
+          const alt = await pronadjiAlternativneTermine(
+            lookupClient,
+            String(salon_id),
+            String(datum_vrijeme),
+            datumVrijemeStr,
+            uslugaIdZaObavestenje,
+            zapId,
+          )
+          return NextResponse.json(
+            {
+              error: schedCheck.message,
+              alternative_times: alt,
+            },
+            { status: 409 },
+          )
+        }
+      }
     }
 
     const bookingPayload = {
@@ -491,6 +626,26 @@ export async function POST(request: Request) {
     if (biz === 'radno') {
       return NextResponse.json(
         { error: 'Salon ne radi u izabrano vreme ili je zatvoren tog dana. Izaberite drugi termin.' },
+        { status: 409 }
+      )
+    }
+    if (biz === 'van_smjene' || biz === 'pauza') {
+      const alt = await pronadjiAlternativneTermine(
+        srvClient || userClient,
+        String(salon_id),
+        String(datum_vrijeme),
+        datumVrijemeStr,
+        usluga_id ? String(usluga_id) : null,
+        zaposleni_id ? String(zaposleni_id) : null,
+      )
+      return NextResponse.json(
+        {
+          error:
+            biz === 'pauza'
+              ? 'Izabrani zaposleni je na pauzi u tom terminu. Izaberite drugo vrijeme.'
+              : 'Izabrani zaposleni ne radi u tom terminu (van smjene). Izaberite drugo vrijeme.',
+          alternative_times: alt,
+        },
         { status: 409 }
       )
     }

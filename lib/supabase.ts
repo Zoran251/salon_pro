@@ -182,6 +182,10 @@ export type Database = {
           ime: string
           uloga: string | null
           foto_url: string | null
+          smjena_od: string | null
+          smjena_do: string | null
+          pauza_od: string | null
+          pauza_do: string | null
           aktivan: boolean
           created_at: string | null
         }
@@ -191,6 +195,10 @@ export type Database = {
           ime: string
           uloga?: string | null
           foto_url?: string | null
+          smjena_od?: string | null
+          smjena_do?: string | null
+          pauza_od?: string | null
+          pauza_do?: string | null
           aktivan?: boolean
           created_at?: string | null
         }
@@ -229,6 +237,10 @@ export type Database = {
           minuta_pre_otkazivanja: number | null
           salon_id: string | null
           termin_id: string | null
+          nivo?: number
+          broj_prekrsaja?: number
+          blocked_until?: string | null
+          aktivan?: boolean
           created_at: string
           /** Iz .select('*, saloni(naziv)') — samo za čitanje u dashboardu. */
           saloni?: { naziv: string | null } | null
@@ -242,9 +254,49 @@ export type Database = {
           minuta_pre_otkazivanja?: number | null
           salon_id?: string | null
           termin_id?: string | null
+          nivo?: number
+          broj_prekrsaja?: number
+          blocked_until?: string | null
+          aktivan?: boolean
           created_at?: string
         }
         Update: Partial<Database['public']['Tables']['kupci_crna_lista']['Insert']>
+        Relationships: []
+      }
+      crna_lista_zalbe: {
+        Row: {
+          id: string
+          blacklist_id: string | null
+          auth_user_id: string | null
+          telefon: string
+          ime: string | null
+          email: string | null
+          salon_id: string | null
+          nivo: number
+          razlog_blokade: string | null
+          razlog_zalbe: string
+          status: 'na_cekanju' | 'odobrena' | 'odbijena'
+          admin_napomena: string | null
+          reviewed_at: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          blacklist_id?: string | null
+          auth_user_id?: string | null
+          telefon: string
+          ime?: string | null
+          email?: string | null
+          salon_id?: string | null
+          nivo?: number
+          razlog_blokade?: string | null
+          razlog_zalbe: string
+          status?: 'na_cekanju' | 'odobrena' | 'odbijena'
+          admin_napomena?: string | null
+          reviewed_at?: string | null
+          created_at?: string
+        }
+        Update: Partial<Database['public']['Tables']['crna_lista_zalbe']['Insert']>
         Relationships: []
       }
       kupac_nalozi: {
@@ -344,6 +396,14 @@ export type Database = {
     Functions: {
       salon_dodaj_kupca_u_crnu_listu: {
         Args: { p_telefon: string; p_ime?: string | null }
+        Returns: DbJson
+      }
+      salon_ukloni_kupca_sa_crne_liste: {
+        Args: { p_id: string }
+        Returns: DbJson
+      }
+      get_customer_blacklist_status: {
+        Args: { p_uid?: string | null; p_telefon?: string | null }
         Returns: DbJson
       }
       je_telefon_blokiran: {
