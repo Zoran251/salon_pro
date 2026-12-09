@@ -259,6 +259,24 @@ export default function Dashboard() {
   const [passwordUspjeh, setPasswordUspjeh] = useState('')
   const [passwordLoading, setPasswordLoading] = useState(false)
 
+  // Ručni unos termina (sekcija Pregled)
+  const [showRucniTerminModal, setShowRucniTerminModal] = useState(false)
+  const [rucniTermin, setRucniTermin] = useState({
+    telefon: '',
+    ime: '',
+    usluga_id: '',
+    zaposleni_id: '',
+    datum: getLocalDateKey(new Date()),
+    vrijeme: '',
+    napomena: '',
+  })
+  const [rucniDostupniTermini, setRucniDostupniTermini] = useState<string[]>([])
+  const [rucniTerminiLoading, setRucniTerminiLoading] = useState(false)
+  const [rucniTerminSaving, setRucniTerminSaving] = useState(false)
+  const [rucniTerminGreska, setRucniTerminGreska] = useState('')
+  const [rucniTerminUspjeh, setRucniTerminUspjeh] = useState('')
+  const [rucniSlotsReloadNonce, setRucniSlotsReloadNonce] = useState(0)
+
   const gold = '#d4af37'
   const goldFaint = 'rgba(212,175,55,.12)'
   const goldBorder = 'rgba(212,175,55,.25)'
@@ -340,6 +358,70 @@ export default function Dashboard() {
   useEffect(() => {
     if (!notifMenuOpen) setNotifStarijeOtvoreno(false)
   }, [notifMenuOpen])
+
+  const aktivniZaposleni = useMemo(
+    () => zaposleni.filter((z) => z.aktivan !== false),
+    [zaposleni],
+  )
+  const aktivneUsluge = useMemo(
+    () => usluge.filter((u) => (u as { aktivan?: boolean | null }).aktivan !== false),
+    [usluge],
+  )
+
+  const rucniMozeUcitatiTermine = Boolean(
+    showRucniTerminModal &&
+      salon?.id &&
+      rucniTermin.datum &&
+      rucniTermin.usluga_id &&
+      !(aktivniZaposleni.length > 1 && !rucniTermin.zaposleni_id),
+  )
+
+  useEffect(() => {
+    if (!rucniMozeUcitatiTermine || !salon?.id) return
+
+    const controller = new AbortController()
+    const effectiveZapId =
+      rucniTermin.zaposleni_id || (aktivniZaposleni.length === 1 ? aktivniZaposleni[0].id : '')
+    const params = new URLSearchParams({
+      salon_id: salon.id,
+      datum: rucniTermin.datum,
+      usluga_id: rucniTermin.usluga_id,
+    })
+    if (effectiveZapId) params.set('zaposleni_id', effectiveZapId)
+
+    ;(async () => {
+      await Promise.resolve()
+      if (controller.signal.aborted) return
+      setRucniTerminiLoading(true)
+      try {
+        const r = await fetch(`/api/termini/available?${params.toString()}`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        })
+        const data = (await r.json()) as { available?: string[] }
+        if (controller.signal.aborted) return
+        const slots = Array.isArray(data.available) ? data.available : []
+        setRucniDostupniTermini(slots)
+        setRucniTermin((prev) =>
+          prev.vrijeme && !slots.includes(prev.vrijeme) ? { ...prev, vrijeme: '' } : prev,
+        )
+      } catch {
+        if (!controller.signal.aborted) setRucniDostupniTermini([])
+      } finally {
+        if (!controller.signal.aborted) setRucniTerminiLoading(false)
+      }
+    })()
+
+    return () => controller.abort()
+  }, [
+    rucniMozeUcitatiTermine,
+    salon?.id,
+    rucniTermin.datum,
+    rucniTermin.usluga_id,
+    rucniTermin.zaposleni_id,
+    aktivniZaposleni,
+    rucniSlotsReloadNonce,
+  ])
 
   // getSession() pri prvom renderu često vrati null dok Supabase ne učita sesiju iz localStorage.
   // onAuthStateChange + kratki retry sprječavaju lažni redirect na /login nakon uspješne prijave.
@@ -1578,9 +1660,126 @@ export default function Dashboard() {
     )
   )
 
+  const otvoriRucniUnosTermina = () => {
+    setRucniTerminGreska('')
+    setRucniTerminUspjeh('')
+    setRucniTermin({
+      telefon: '',
+      ime: '',
+      usluga_id: aktivneUsluge[0]?.id || '',
+      zaposleni_id: aktivniZaposleni.length === 1 ? aktivniZaposleni[0].id : '',
+      datum: getLocalDateKey(new Date()),
+      vrijeme: '',
+      napomena: '',
+    })
+    setShowRucniTerminModal(true)
+  }
+
+  const sacuvajRucniTermin = async () => {
+    setRucniTerminGreska('')
+    const telefon = rucniTermin.telefon.trim()
+    const ime = rucniTermin.ime.trim()
+    if (telefon.replace(/\D/g, '').length < 5) {
+      setRucniTerminGreska('Unesite ispravan broj telefona klijenta.')
+      return
+    }
+    if (ime.length < 2) {
+      setRucniTerminGreska('Unesite ime i prezime klijenta.')
+      return
+    }
+    if (!rucniTermin.usluga_id) {
+      setRucniTerminGreska('Izaberite uslugu.')
+      return
+    }
+    const effectiveZapId =
+      rucniTermin.zaposleni_id || (aktivniZaposleni.length === 1 ? aktivniZaposleni[0].id : '')
+    if (aktivniZaposleni.length > 1 && !effectiveZapId) {
+      setRucniTerminGreska('Izaberite zaposlenog kako bi se spriječilo preklapanje termina.')
+      return
+    }
+    if (!rucniTermin.datum || !rucniTermin.vrijeme) {
+      setRucniTerminGreska('Izaberite datum i slobodan termin.')
+      return
+    }
+    if (!salon?.id) {
+      setRucniTerminGreska('Salon nije učitan. Osvežite stranicu.')
+      return
+    }
+
+    setRucniTerminSaving(true)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData.session?.access_token
+      if (!token) {
+        setRucniTerminGreska('Sesija je istekla. Prijavite se ponovo.')
+        return
+      }
+
+      const res = await fetch('/api/salon/termini', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          salon_id: salon.id,
+          ime_klijenta: ime,
+          telefon_klijenta: telefon,
+          usluga_id: rucniTermin.usluga_id,
+          zaposleni_id: effectiveZapId || null,
+          datum: rucniTermin.datum,
+          vrijeme: rucniTermin.vrijeme,
+          napomena: rucniTermin.napomena.trim(),
+        }),
+      })
+
+      const data = (await res.json()) as { error?: string; termin?: TerminRow }
+      if (!res.ok || data.error) {
+        setRucniTerminGreska(data.error || 'Upis termina nije uspio.')
+        if (res.status === 409) {
+          setRucniSlotsReloadNonce((n) => n + 1)
+        }
+        return
+      }
+
+      const [{ data: refreshedTermini }, { data: refreshedLager }] = await Promise.all([
+        supabase
+          .from('termini')
+          .select('*')
+          .eq('salon_id', salon.id)
+          .order('datum_vrijeme', { ascending: true }),
+        supabase
+          .from('lager')
+          .select('*')
+          .eq('salon_id', salon.id)
+          .order('created_at', { ascending: true }),
+      ])
+
+      if (refreshedTermini) {
+        setTermini(terminiSaUslugaNazivom(refreshedTermini, usluge))
+      } else if (data.termin) {
+        setTermini((prev) => terminiSaUslugaNazivom([...prev, data.termin as TerminRow], usluge))
+      }
+      if (refreshedLager) setLager(refreshedLager)
+
+      setShowRucniTerminModal(false)
+      setRucniTerminUspjeh(`Termin za ${ime} (${rucniTermin.datum} u ${rucniTermin.vrijeme}) je uspješno upisan i potvrđen!`)
+      setTimeout(() => setRucniTerminUspjeh(''), 4500)
+    } catch {
+      setRucniTerminGreska('Došlo je do greške pri upisu termina.')
+    } finally {
+      setRucniTerminSaving(false)
+    }
+  }
+
   // Render funkcije ostaju identične...
   const renderPregled = () => (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      {rucniTerminUspjeh && (
+        <div style={{ background: 'rgba(50,200,100,.1)', border: '0.5px solid rgba(50,200,100,.3)', borderRadius: '12px', padding: '12px 16px', fontSize: '13px', color: '#4caf81' }}>
+          ✓ {rucniTerminUspjeh}
+        </div>
+      )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: '12px' }}>
         {[
           { label: 'Termini danas', value: danasnjiTermini.length.toString(), icon: '📅' },
@@ -1602,17 +1801,26 @@ export default function Dashboard() {
             <h3 style={{ fontSize: '15px', fontWeight: 500, color: text, marginBottom: '4px' }}>Današnji termini</h3>
             <p style={{ fontSize: '12px', color: muted }}>{formatDateLabel(todayKey)}</p>
           </div>
-          <button
-            type="button"
-            style={{ ...btnOutline, padding: '8px 12px', fontSize: '12px' }}
-            onClick={() => {
-              setAktivan('termini')
-              setTerminFilter('danas')
-              setIzabraniDatum(todayKey)
-            }}
-          >
-            Otvori kalendar →
-          </button>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              style={{ ...btnGold, padding: '8px 14px', fontSize: '12px' }}
+              onClick={otvoriRucniUnosTermina}
+            >
+              + Ručni unos termina
+            </button>
+            <button
+              type="button"
+              style={{ ...btnOutline, padding: '8px 12px', fontSize: '12px' }}
+              onClick={() => {
+                setAktivan('termini')
+                setTerminFilter('danas')
+                setIzabraniDatum(todayKey)
+              }}
+            >
+              Otvori kalendar →
+            </button>
+          </div>
         </div>
         {danasnjiTermini.length === 0
           ? <p style={{ fontSize: '13px', color: muted }}>Za danas nema zakazanih termina.</p>
@@ -2560,17 +2768,26 @@ export default function Dashboard() {
                 Primarno vidiš današnji raspored, a po potrebi možeš otvoriti prošle, buduće ili sve termine.
               </p>
             </div>
-            <div style={{ minWidth: 190 }}>
-              <label style={labelStyle}>IZABERI DATUM</label>
-              <input
-                style={inputStyle}
-                type="date"
-                value={izabraniDatum}
-                onChange={(e) => {
-                  setIzabraniDatum(e.target.value || todayKey)
-                  setTerminFilter('datum')
-                }}
-              />
+            <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                style={{ ...btnGold, padding: '11px 14px', fontSize: '12px' }}
+                onClick={otvoriRucniUnosTermina}
+              >
+                + Ručni unos termina
+              </button>
+              <div style={{ minWidth: 190 }}>
+                <label style={labelStyle}>IZABERI DATUM</label>
+                <input
+                  style={inputStyle}
+                  type="date"
+                  value={izabraniDatum}
+                  onChange={(e) => {
+                    setIzabraniDatum(e.target.value || todayKey)
+                    setTerminFilter('datum')
+                  }}
+                />
+              </div>
             </div>
           </div>
 
@@ -3076,6 +3293,228 @@ export default function Dashboard() {
           {sections[aktivan]?.()}
         </main>
       </div>
+
+      {showRucniTerminModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,.74)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1100,
+            padding: '16px',
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !rucniTerminSaving) setShowRucniTerminModal(false)
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rucni-termin-title"
+            style={{
+              ...cardStyle,
+              maxWidth: '500px',
+              width: '100%',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '6px' }}>
+              <h3 id="rucni-termin-title" style={{ fontSize: '16px', fontWeight: 600, color: text }}>
+                📅 Ručni unos termina
+              </h3>
+              <button
+                type="button"
+                onClick={() => { if (!rucniTerminSaving) setShowRucniTerminModal(false) }}
+                style={{ ...btnOutline, padding: '6px 10px', fontSize: '12px' }}
+              >
+                ✕
+              </button>
+            </div>
+            <p style={{ fontSize: '12px', color: muted, marginBottom: '16px', lineHeight: 1.5 }}>
+              Unesite termin zakazan telefonom ili porukom. Prikazuju se samo slobodni termini koji nisu zauzeti u bazi za izabrano osoblje i uslugu.
+            </p>
+
+            {rucniTerminGreska && (
+              <div style={{ background: 'rgba(220,50,50,.1)', border: '0.5px solid rgba(220,50,50,.35)', borderRadius: '10px', padding: '10px 12px', fontSize: '12px', color: '#ff6b6b', marginBottom: '14px' }}>
+                ⚠️ {rucniTerminGreska}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label style={labelStyle}>BROJ TELEFONA *</label>
+                <input
+                  style={inputStyle}
+                  type="tel"
+                  placeholder="+381 60 000 000"
+                  value={rucniTermin.telefon}
+                  onChange={(e) => setRucniTermin((prev) => ({ ...prev, telefon: e.target.value }))}
+                />
+              </div>
+
+              <div>
+                <label style={labelStyle}>IME I PREZIME *</label>
+                <input
+                  style={inputStyle}
+                  type="text"
+                  placeholder="Ana Marković"
+                  value={rucniTermin.ime}
+                  onChange={(e) => setRucniTermin((prev) => ({ ...prev, ime: e.target.value }))}
+                />
+              </div>
+
+              <div>
+                <label style={labelStyle}>USLUGA *</label>
+                {aktivneUsluge.length === 0 ? (
+                  <p style={{ fontSize: '12px', color: '#ff8a8a' }}>
+                    Prvo dodajte bar jednu uslugu u sekciji Usluge.
+                  </p>
+                ) : (
+                  <select
+                    style={inputStyle}
+                    value={rucniTermin.usluga_id}
+                    onChange={(e) =>
+                      setRucniTermin((prev) => ({ ...prev, usluga_id: e.target.value, vrijeme: '' }))
+                    }
+                  >
+                    <option value="">Izaberite uslugu…</option>
+                    {aktivneUsluge.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.naziv} ({u.trajanje} min · {Number(u.cijena).toLocaleString()} {(u as { valuta?: string | null }).valuta || 'RSD'})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {aktivniZaposleni.length > 0 && (
+                <div>
+                  <label style={labelStyle}>
+                    OSOBLJE / ZAPOSLENI {aktivniZaposleni.length > 1 ? '*' : ''}
+                  </label>
+                  <select
+                    style={inputStyle}
+                    value={rucniTermin.zaposleni_id || (aktivniZaposleni.length === 1 ? aktivniZaposleni[0].id : '')}
+                    disabled={aktivniZaposleni.length === 1}
+                    onChange={(e) =>
+                      setRucniTermin((prev) => ({ ...prev, zaposleni_id: e.target.value, vrijeme: '' }))
+                    }
+                  >
+                    {aktivniZaposleni.length > 1 && <option value="">Izaberite zaposlenog…</option>}
+                    {aktivniZaposleni.map((z) => {
+                      const badges = formatEmployeeScheduleBadges(z)
+                      return (
+                        <option key={z.id} value={z.id}>
+                          {z.ime}{z.uloga ? ` — ${z.uloga}` : ''}{badges.length > 0 ? ` (${badges.join(' · ')})` : ''}
+                        </option>
+                      )
+                    })}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label style={labelStyle}>DATUM *</label>
+                <input
+                  style={inputStyle}
+                  type="date"
+                  min={todayKey}
+                  value={rucniTermin.datum}
+                  onChange={(e) =>
+                    setRucniTermin((prev) => ({ ...prev, datum: e.target.value, vrijeme: '' }))
+                  }
+                />
+              </div>
+
+              <div>
+                <label style={labelStyle}>SLOBODAN TERMIN *</label>
+                {!rucniTermin.usluga_id ? (
+                  <p style={{ fontSize: '12px', color: muted }}>Izaberite uslugu da biste vidjeli slobodne termine.</p>
+                ) : aktivniZaposleni.length > 1 && !rucniTermin.zaposleni_id ? (
+                  <p style={{ fontSize: '12px', color: muted }}>Izaberite zaposlenog da biste vidjeli slobodne termine.</p>
+                ) : !rucniTermin.datum ? (
+                  <p style={{ fontSize: '12px', color: muted }}>Izaberite datum.</p>
+                ) : rucniTerminiLoading ? (
+                  <p style={{ fontSize: '12px', color: muted }}>Provjera slobodnih termina u bazi…</p>
+                ) : rucniDostupniTermini.length === 0 ? (
+                  <p style={{ fontSize: '12px', color: '#e07a7a', lineHeight: 1.5 }}>
+                    Nema slobodnih termina za ovaj dan (svi termini su zauzeti, van smjene/radnog vremena ili je pauza).
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', maxHeight: '165px', overflowY: 'auto', padding: '2px 0' }}>
+                    {rucniDostupniTermini.map((slot) => {
+                      const selected = rucniTermin.vrijeme === slot
+                      return (
+                        <button
+                          key={slot}
+                          type="button"
+                          onClick={() =>
+                            setRucniTermin((prev) => ({
+                              ...prev,
+                              vrijeme: prev.vrijeme === slot ? '' : slot,
+                            }))
+                          }
+                          style={{
+                            background: selected ? gold : '#1a1a1a',
+                            color: selected ? '#0a0a0a' : text,
+                            border: `0.5px solid ${selected ? gold : goldBorder}`,
+                            borderRadius: '8px',
+                            padding: '8px 12px',
+                            fontSize: '13px',
+                            fontWeight: selected ? 700 : 400,
+                            cursor: 'pointer',
+                            fontFamily: 'sans-serif',
+                          }}
+                        >
+                          {slot}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label style={labelStyle}>NAPOMENA (OPCIONO)</label>
+                <input
+                  style={inputStyle}
+                  type="text"
+                  placeholder="Npr. zakazano telefonom / porukom..."
+                  value={rucniTermin.napomena}
+                  onChange={(e) => setRucniTermin((prev) => ({ ...prev, napomena: e.target.value }))}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', marginTop: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={rucniTerminSaving || aktivneUsluge.length === 0}
+                  onClick={() => void sacuvajRucniTermin()}
+                  style={{
+                    ...btnGold,
+                    flex: 1,
+                    opacity: rucniTerminSaving || aktivneUsluge.length === 0 ? 0.6 : 1,
+                  }}
+                >
+                  {rucniTerminSaving ? 'Upisivanje…' : 'Sačuvaj termin'}
+                </button>
+                <button
+                  type="button"
+                  disabled={rucniTerminSaving}
+                  onClick={() => setShowRucniTerminModal(false)}
+                  style={btnOutline}
+                >
+                  Odustani
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="mobile-tabs" style={{ display: 'none', position: 'fixed', bottom: 0, left: 0, right: 0, background: '#111', borderTop: '0.5px solid rgba(212,175,55,.2)', zIndex: 100, padding: '4px 0' }}>
         {navItems.map(item => (
