@@ -15,6 +15,49 @@ function createPublicServerClient() {
   })
 }
 
+async function fetchUslugeForSalon(
+  supabase: NonNullable<ReturnType<typeof createPublicServerClient>>,
+  salonId: string
+): Promise<Usluga[]> {
+  type UslugaRow = Usluga & { aktivan?: boolean | null }
+
+  const primary = await supabase
+    .from('usluge')
+    .select('id, naziv, cijena, trajanje, opis, kategorija, slika_url, valuta, aktivan')
+    .eq('salon_id', salonId)
+    .order('created_at', { ascending: true })
+
+  if (!primary.error) {
+    return ((primary.data || []) as UslugaRow[]).filter((u) => u.aktivan !== false)
+  }
+
+  if (/column|schema cache/i.test(primary.error.message)) {
+    const withoutValuta = await supabase
+      .from('usluge')
+      .select('id, naziv, cijena, trajanje, opis, kategorija, slika_url, aktivan')
+      .eq('salon_id', salonId)
+      .order('created_at', { ascending: true })
+
+    if (!withoutValuta.error) {
+      return ((withoutValuta.data || []) as UslugaRow[]).filter((u) => u.aktivan !== false)
+    }
+
+    const legacy = await supabase
+      .from('usluge')
+      .select('*')
+      .eq('salon_id', salonId)
+
+    if (!legacy.error) {
+      return ((legacy.data || []) as UslugaRow[]).filter((u) => u.aktivan !== false)
+    }
+    console.error('[salon-page] usluge legacy fallback error:', legacy.error.message)
+    return []
+  }
+
+  console.error('[salon-page] usluge query error:', primary.error.message)
+  return []
+}
+
 const getSalonPageBundle = cache(async (slug: string) => {
   const supabase = createPublicServerClient()
   if (!supabase || !slug) {
@@ -28,13 +71,23 @@ const getSalonPageBundle = cache(async (slug: string) => {
     }
   }
 
-  const { data: salonData, error: salonError } = await supabase
+  let { data: salonData, error: salonError } = await supabase
     .from('saloni')
     .select(
       'id, naziv, slug, telefon, adresa, grad, opis, logo_url, boja_primarna, boja_sekundarna, boja_akcent, boja_font, tip, radno_od, radno_do, radni_dani_od, radni_dani_do, subota_od, subota_do, nedelja_od, nedelja_do, nedelja_zatvoreno'
     )
     .eq('slug', slug)
     .maybeSingle()
+
+  if (salonError && /column|schema cache/i.test(salonError.message)) {
+    const fallbackSalon = await supabase
+      .from('saloni')
+      .select('*')
+      .eq('slug', slug)
+      .maybeSingle()
+    salonData = fallbackSalon.data
+    salonError = fallbackSalon.error
+  }
 
   if (salonError || !salonData) {
     return {
@@ -52,39 +105,35 @@ const getSalonPageBundle = cache(async (slug: string) => {
     slug: (salonData as Salon).slug || slug,
   }
 
-  const [uslugeRes, zaposleniRes, lojalnostRes, slikeRes, recenzijeRes] = await Promise.allSettled([
-    supabase
-      .from('usluge')
-      .select('id, naziv, cijena, trajanje, opis, kategorija, slika_url, valuta')
-      .eq('salon_id', salon.id),
+  const [usluge, zaposleniRes, lojalnostRes, slikeRes, recenzijeRes] = await Promise.all([
+    fetchUslugeForSalon(supabase, salon.id),
     supabase
       .from('zaposleni')
       .select('id, salon_id, ime, uloga, foto_url, aktivan, smjena_od, smjena_do, pauza_od, pauza_do')
       .eq('salon_id', salon.id)
       .eq('aktivan', true)
-      .order('created_at', { ascending: true }),
+      .order('created_at', { ascending: true })
+      .then((res) => ({ status: 'fulfilled' as const, value: res }), (reason) => ({ status: 'rejected' as const, reason })),
     supabase
       .from('lojalnost')
       .select('aktivan, tip, svaki_koji, vrijednost')
       .eq('salon_id', salon.id)
-      .maybeSingle(),
+      .maybeSingle()
+      .then((res) => ({ status: 'fulfilled' as const, value: res }), (reason) => ({ status: 'rejected' as const, reason })),
     supabase
       .from('salon_slike')
       .select('id, url, opis, redoslijed')
       .eq('salon_id', salon.id)
       .order('redoslijed', { ascending: true })
-      .order('created_at', { ascending: true }),
+      .order('created_at', { ascending: true })
+      .then((res) => ({ status: 'fulfilled' as const, value: res }), (reason) => ({ status: 'rejected' as const, reason })),
     supabase
       .from('recenzije')
       .select('id, client_id, ocjena, komentar, odgovor, odgovor_created_at, created_at, salon_clients ( ime )')
       .eq('salon_id', salon.id)
-      .order('created_at', { ascending: false }),
+      .order('created_at', { ascending: false })
+      .then((res) => ({ status: 'fulfilled' as const, value: res }), (reason) => ({ status: 'rejected' as const, reason })),
   ])
-
-  const usluge =
-    uslugeRes.status === 'fulfilled' && !uslugeRes.value.error
-      ? ((uslugeRes.value.data || []) as Usluga[])
-      : []
 
   let zaposleni: Zaposleni[] = []
   if (zaposleniRes.status === 'fulfilled') {

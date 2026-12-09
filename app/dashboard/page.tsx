@@ -854,7 +854,7 @@ export default function Dashboard() {
         return
       }
 
-      const { data, error } = await (supabase.from('usluge') as any).insert({
+      const basePayload = {
         salon_id: salon.id,
         naziv,
         cijena,
@@ -862,8 +862,21 @@ export default function Dashboard() {
         opis: novaUsluga.opis.trim(),
         aktivan: true,
         slika_url: novaUsluga.slika_url?.trim() || null,
-        valuta: novaUsluga.valuta,
-      }).select().single()
+      }
+
+      let { data, error } = await (supabase.from('usluge') as any)
+        .insert({ ...basePayload, valuta: novaUsluga.valuta })
+        .select()
+        .single()
+
+      if (error && /valuta|column .* does not exist|schema cache/i.test(error.message)) {
+        const retry = await (supabase.from('usluge') as any)
+          .insert(basePayload)
+          .select()
+          .single()
+        data = retry.data
+        error = retry.error
+      }
 
       if (error || !data) {
         setUslugaGreska(formatSalonFkErrorMessage(error?.message) || 'Dodavanje usluge nije uspelo.')

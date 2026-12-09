@@ -1352,6 +1352,36 @@ export default function SalonLandingClient({
               : 'Prijavite se kao kupac da biste zakazali termin.'}
           </p>
           <div className="forma-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', marginBottom: '14px' }}>
+            {usluge.length > 0 && (
+              <div style={{ gridColumn: '1/-1' }}>
+                <label style={{ fontSize: '11px', color: 'rgba(245,240,232,.4)', display: 'block', marginBottom: '5px', letterSpacing: '.3px' }}>
+                  USLUGA *
+                </label>
+                <select
+                  value={odabranaUsluga?.id || ''}
+                  onChange={(e) => {
+                    const nextUsluga = usluge.find((u) => u.id === e.target.value) || null
+                    setOdabranaUsluga(nextUsluga)
+                  }}
+                  style={{
+                    width: '100%',
+                    background: '#1a1a1a',
+                    border: '0.5px solid rgba(212,175,55,.2)',
+                    borderRadius: '10px',
+                    padding: '12px 14px',
+                    fontSize: '14px',
+                    color: '#f5f0e8',
+                  }}
+                >
+                  <option value="">Izaberite uslugu...</option>
+                  {usluge.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.naziv} — {Number(u.cijena).toLocaleString('sr-Latn-RS')} {u.valuta || 'RSD'} ({u.trajanje} min)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             {[
               { label: 'IME I PREZIME *', key: 'ime', placeholder: 'Ana Marković', type: 'text' },
               { label: 'TELEFON *', key: 'telefon', placeholder: '+381 60 000 000', type: 'tel' },
