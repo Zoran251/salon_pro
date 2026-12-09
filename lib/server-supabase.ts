@@ -2,7 +2,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { getPublicSupabaseEnv } from '@/lib/env-supabase'
 
 function readServiceRoleKey(): string | undefined {
-  return process.env.SUPABASE_SERVICE_ROLE_SECRET
+  return process.env.SUPABASE_SERVICE_ROLE_SECRET?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || undefined
 }
 
 /** Server-side client: prefers service role za RLS; inače anon key. */

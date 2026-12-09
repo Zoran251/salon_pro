@@ -4,8 +4,7 @@ import { sendSalonAdminEmail, sendTransactionalEmail } from '@/lib/email/salon-a
 import { getPublicSupabaseEnv } from '@/lib/env-supabase'
 import { getServerSupabaseClient } from '@/lib/server-supabase'
 import { storageTerminStatus } from '@/lib/termin-status'
-import { sendMulticastNotification } from '@/lib/notifications/firebase-config'
-import { sendPushToSubscriptions } from '@/lib/web-push/server'
+import { sendPushToAuthUser, sendPushToSalonOwner } from '@/lib/notifications/push-dispatch'
 import {
   formatDatumVrijemeBelgrad,
   naivniBelgradDatumVremeUUtcIso,
@@ -288,13 +287,16 @@ async function posaljiPushNotifikacijuSalonu(params: {
   try {
     const srv = getServerSupabaseClient()
     if (!srv) return
-    const { data: tokens } = await srv.from('device_tokens').select('token').eq('salon_id', params.salonId)
-    const deviceTokens = (tokens || []).map(t => t.token).filter(Boolean) as string[]
-    if (deviceTokens.length === 0) return
     const when = formatDatumVrijemeBelgrad(params.datumVrijeme)
-    await sendMulticastNotification(deviceTokens, 'Novi termin! 📅', `${params.ime} na ${when}`, {
-      type: 'new_appointment',
-      salon_id: params.salonId,
+    await sendPushToSalonOwner(srv, params.salonId, {
+      title: 'Novi termin! 📅',
+      body: `${params.ime} — ${when}`,
+      url: '/dashboard',
+      tag: `novi-termin-${params.salonId}`,
+      fcmData: {
+        type: 'new_appointment',
+        salon_id: params.salonId,
+      },
     })
   } catch (err) {
     console.error('[termini] Push notifikacija:', err)
@@ -303,31 +305,45 @@ async function posaljiPushNotifikacijuSalonu(params: {
 
 /** Ako salon ima auto_confirm, postavi termin na potvrđen i pošalji push kupcu */
 async function autoConfirmTermin(
-  srv: any,
+  srv: NonNullable<ReturnType<typeof getServerSupabaseClient>>,
   terminId: string | null,
   salonId: string,
   authUserId: string | null,
   salonNaziv: string,
+  salonSlug: string,
+  uslugaId: string | null,
+  datumVrijeme: string,
 ) {
-  if (!terminId || !authUserId) return
-  await srv.from('termini').update({ status: 'potvrđen' }).eq('id', terminId).eq('salon_id', salonId)
-  const { data: subs } = await srv
-    .from('device_tokens')
-    .select('endpoint, auth_key, p256dh_key')
-    .eq('user_id', authUserId)
-    .not('endpoint', 'is', null)
-  if (subs && subs.length > 0) {
-    await sendPushToSubscriptions(
-      subs as Array<{ endpoint: string; auth_key: string; p256dh_key: string }>,
-      {
-        title: `Termin potvrđen — ${salonNaziv}`,
-        body: 'Vaš termin je automatski potvrđen. Hvala na povjerenju!',
-        url: `/salon/${salonId}`,
+  if (!terminId) return
+  try {
+    await srv.from('termini').update({ status: 'potvrđen' }).eq('id', terminId).eq('salon_id', salonId)
+    if (!authUserId) return
+
+    let uslugaNaziv = ''
+    if (uslugaId) {
+      const { data: uRow } = await srv
+        .from('usluge')
+        .select('naziv')
+        .eq('id', uslugaId)
+        .eq('salon_id', salonId)
+        .maybeSingle()
+      if (uRow?.naziv) uslugaNaziv = String(uRow.naziv)
+    }
+
+    const when = formatDatumVrijemeBelgrad(datumVrijeme)
+    await sendPushToAuthUser(srv, authUserId, {
+      title: `Termin potvrđen — ${salonNaziv}`,
+      body: `${uslugaNaziv ? `${uslugaNaziv} (${when}) — ` : `${when} — `}Vaš termin je automatski potvrđen. Ukoliko trebate izmjene, javite najkasnije 6h prije termina.`,
+      url: `/salon/${salonSlug || salonId}`,
+      tag: `termin-potvrda-${terminId}`,
+      fcmData: {
+        type: 'appointment_confirmed',
+        salon_id: salonId,
+        termin_id: terminId,
       },
-      async (endpoint) => {
-        await srv.from('device_tokens').delete().eq('endpoint', endpoint)
-      },
-    )
+    })
+  } catch (err) {
+    console.error('[termini] autoConfirmTermin push:', err)
   }
 }
 
@@ -514,16 +530,16 @@ export async function POST(request: Request) {
     const datumVrijemeStr =
       naivniBelgradDatumVremeUUtcIso(String(datum_vrijeme).trim()) ?? String(datum_vrijeme).trim()
 
-    // Dohvati auto_confirm (server client da zaobiđe RLS — kupac nema SELECT na saloni)
+    // Dohvati auto_confirm i slug (server client da zaobiđe RLS — kupac nema SELECT na saloni)
     const srvClient = getServerSupabaseClient()
-    let salonCfg: { auto_confirm: boolean; naziv: string } | null = null
+    let salonCfg: { auto_confirm: boolean; naziv: string; slug: string | null } | null = null
     if (srvClient) {
       const { data } = await srvClient
         .from('saloni')
-        .select('auto_confirm, naziv')
+        .select('auto_confirm, naziv, slug')
         .eq('id', salon_id)
         .single()
-      salonCfg = data as { auto_confirm: boolean; naziv: string } | null
+      salonCfg = data as { auto_confirm: boolean; naziv: string; slug: string | null } | null
     }
 
     // Provera smjene i pauze zaposlenog na serveru (odbrana i kad SQL migracija još nije pokrenuta)
@@ -591,34 +607,48 @@ export async function POST(request: Request) {
 
     if (!bookingRpcError) {
       const terminIdOut = typeof rpcBookingId === 'string' ? rpcBookingId : null
-      void posaljiEmailNoviTermin({
-        salonId: String(salon_id),
-        terminId: terminIdOut,
-        ime: imeKlijenta,
-        telefon: telefonKlijenta,
-        datumVrijeme: datumVrijemeStr,
-        uslugaId: uslugaIdZaObavestenje,
-        napomena: napomenaZaMail,
-        klijentEmail: klijentEmailZaObavestenje,
-      })
-      void posaljiEmailKorisnikuNakonZakazivanja({
-        toEmail: klijentEmailZaObavestenje,
-        salonId: String(salon_id),
-        datumVrijeme: datumVrijemeStr,
-        ime: imeKlijenta,
-        uslugaId: uslugaIdZaObavestenje,
-      })
-      void posaljiPushNotifikacijuSalonu({
-        salonId: String(salon_id),
-        ime: imeKlijenta,
-        datumVrijeme: datumVrijemeStr,
-      })
+      const notifyTasks: Array<Promise<unknown>> = [
+        posaljiEmailNoviTermin({
+          salonId: String(salon_id),
+          terminId: terminIdOut,
+          ime: imeKlijenta,
+          telefon: telefonKlijenta,
+          datumVrijeme: datumVrijemeStr,
+          uslugaId: uslugaIdZaObavestenje,
+          napomena: napomenaZaMail,
+          klijentEmail: klijentEmailZaObavestenje,
+        }),
+        posaljiEmailKorisnikuNakonZakazivanja({
+          toEmail: klijentEmailZaObavestenje,
+          salonId: String(salon_id),
+          datumVrijeme: datumVrijemeStr,
+          ime: imeKlijenta,
+          uslugaId: uslugaIdZaObavestenje,
+        }),
+        posaljiPushNotifikacijuSalonu({
+          salonId: String(salon_id),
+          ime: imeKlijenta,
+          datumVrijeme: datumVrijemeStr,
+        }),
+      ]
       if (salonCfg?.auto_confirm) {
         const srv = getServerSupabaseClient()
         if (srv) {
-          void autoConfirmTermin(srv, terminIdOut, String(salon_id), authUserId, salonCfg.naziv || 'Salon')
+          notifyTasks.push(
+            autoConfirmTermin(
+              srv,
+              terminIdOut,
+              String(salon_id),
+              authUserId,
+              salonCfg.naziv || 'Salon',
+              salonCfg.slug || String(salon_id),
+              uslugaIdZaObavestenje,
+              datumVrijemeStr,
+            ),
+          )
         }
       }
+      await Promise.allSettled(notifyTasks)
       return NextResponse.json({ success: true, termin_id: terminIdOut })
     }
 
@@ -678,34 +708,48 @@ export async function POST(request: Request) {
       })
       if (!legacyBookingError) {
         const terminIdOut = typeof legacyBookingId === 'string' ? legacyBookingId : null
-        void posaljiEmailNoviTermin({
-          salonId: String(salon_id),
-          terminId: terminIdOut,
-          ime: imeKlijenta,
-          telefon: telefonKlijenta,
-          datumVrijeme: datumVrijemeStr,
-          uslugaId: uslugaIdZaObavestenje,
-          napomena: napomenaZaMail,
-          klijentEmail: klijentEmailZaObavestenje,
-        })
-        void posaljiEmailKorisnikuNakonZakazivanja({
-          toEmail: klijentEmailZaObavestenje,
-          salonId: String(salon_id),
-          datumVrijeme: datumVrijemeStr,
-          ime: imeKlijenta,
-          uslugaId: uslugaIdZaObavestenje,
-        })
-        void posaljiPushNotifikacijuSalonu({
-          salonId: String(salon_id),
-          ime: imeKlijenta,
-          datumVrijeme: datumVrijemeStr,
-        })
+        const legacyNotifyTasks: Array<Promise<unknown>> = [
+          posaljiEmailNoviTermin({
+            salonId: String(salon_id),
+            terminId: terminIdOut,
+            ime: imeKlijenta,
+            telefon: telefonKlijenta,
+            datumVrijeme: datumVrijemeStr,
+            uslugaId: uslugaIdZaObavestenje,
+            napomena: napomenaZaMail,
+            klijentEmail: klijentEmailZaObavestenje,
+          }),
+          posaljiEmailKorisnikuNakonZakazivanja({
+            toEmail: klijentEmailZaObavestenje,
+            salonId: String(salon_id),
+            datumVrijeme: datumVrijemeStr,
+            ime: imeKlijenta,
+            uslugaId: uslugaIdZaObavestenje,
+          }),
+          posaljiPushNotifikacijuSalonu({
+            salonId: String(salon_id),
+            ime: imeKlijenta,
+            datumVrijeme: datumVrijemeStr,
+          }),
+        ]
         if (salonCfg?.auto_confirm) {
           const srv = getServerSupabaseClient()
           if (srv) {
-            void autoConfirmTermin(srv, terminIdOut, String(salon_id), authUserId, salonCfg.naziv || 'Salon')
+            legacyNotifyTasks.push(
+              autoConfirmTermin(
+                srv,
+                terminIdOut,
+                String(salon_id),
+                authUserId,
+                salonCfg.naziv || 'Salon',
+                salonCfg.slug || String(salon_id),
+                uslugaIdZaObavestenje,
+                datumVrijemeStr,
+              ),
+            )
           }
         }
+        await Promise.allSettled(legacyNotifyTasks)
         return NextResponse.json({ success: true, termin_id: terminIdOut })
       }
       const legacyBiz = classifyTerminPoslovnaGreška(legacyBookingError.message)

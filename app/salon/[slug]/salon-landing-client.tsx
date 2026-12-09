@@ -149,6 +149,7 @@ export default function SalonLandingClient({
   const [clientMeError, setClientMeError] = useState('')
   const [forma, setForma] = useState({ ime: '', telefon: '', datum: '', vrijeme: '', zaposleni_id: '', napomena: '' })
   const [pushSubscribed, setPushSubscribed] = useState(false)
+  const [pushBannerFeedback, setPushBannerFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [zauzetiTermini, setZauzetiTermini] = useState<string[]>([])
   const [dostupniTermini, setDostupniTermini] = useState<string[]>([])
   const [profilUredi, setProfilUredi] = useState(false)
@@ -160,13 +161,36 @@ export default function SalonLandingClient({
 
   useEffect(() => {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return
-    navigator.serviceWorker.ready
-      .then((reg) => reg.pushManager.getSubscription())
-      .then((sub) => {
-        if (sub) setPushSubscribed(true)
-      })
-      .catch(() => {})
-  }, [])
+    let cancelled = false
+    ;(async () => {
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+          if (!cancelled) setPushSubscribed(false)
+          return
+        }
+        const { registerServiceWorker, subscribeToPush, sendSubscriptionToServer } = await import('@/lib/web-push/client')
+        const reg = await registerServiceWorker()
+        if (!reg || cancelled) return
+        const existing = await reg.pushManager.getSubscription()
+        if (!existing || cancelled) return
+        setPushSubscribed(true)
+        if (klijentUlogovan && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          const sub = await subscribeToPush(reg)
+          if (sub && !cancelled) {
+            const { data: { session } } = await supabase.auth.getSession()
+            if (session?.access_token) {
+              await sendSubscriptionToServer(sub, session.access_token)
+            }
+          }
+        }
+      } catch {
+        // silent
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [klijentUlogovan])
 
   const [notifPanelOpen, setNotifPanelOpen] = useState(false)
   const [prikaziSvaObavestenja, setPrikaziSvaObavestenja] = useState(false)
@@ -1216,41 +1240,55 @@ export default function SalonLandingClient({
           <div style={{ fontSize: '16px', fontWeight: 500, color: '#4caf81', marginBottom: '4px' }}>Termin je zakazan!</div>
           <div style={{ fontSize: '13px', color: 'rgba(245,240,232,.5)' }}>Salon će vas kontaktirati za potvrdu.</div>
           {!pushSubscribed && klijentUlogovan && (
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const { registerServiceWorker, subscribeToPush, sendSubscriptionToServer } = await import('@/lib/web-push/client')
-                  const reg = await registerServiceWorker()
-                  if (reg) {
-                    const sub = await subscribeToPush(reg)
-                    if (sub) {
-                      const session = (await import('@/lib/supabase')).supabase.auth.getSession()
-                      const token = (await session).data.session?.access_token
-                      if (token) {
-                        await sendSubscriptionToServer(sub, token)
-                        setPushSubscribed(true)
-                      }
+            <div style={{ marginTop: '14px' }}>
+              <button
+                type="button"
+                onClick={async () => {
+                  setPushBannerFeedback(null)
+                  try {
+                    const { enablePushNotifications } = await import('@/lib/web-push/client')
+                    const { data: { session } } = await supabase.auth.getSession()
+                    const token = session?.access_token
+                    if (!token) {
+                      setPushBannerFeedback({ ok: false, text: 'Sesija je istekla. Prijavite se ponovo.' })
+                      return
                     }
+                    const res = await enablePushNotifications(token)
+                    if (res.ok) {
+                      setPushSubscribed(true)
+                      setPushBannerFeedback({ ok: true, text: 'Push obavještenja su uključena (potvrda + podsjetnik 24h i 1h).' })
+                    } else {
+                      setPushBannerFeedback({ ok: false, text: res.error || 'Aktivacija obavještenja nije uspjela.' })
+                    }
+                  } catch (e) {
+                    console.error('[push] greška:', e)
+                    setPushBannerFeedback({ ok: false, text: 'Greška pri aktivaciji obavještenja.' })
                   }
-                } catch (e) {
-                  console.error('[push] greška:', e)
-                }
-              }}
-              style={{
-                marginTop: '14px',
-                background: 'transparent',
-                color: '#4caf81',
-                border: '0.5px solid rgba(50,200,100,.3)',
-                padding: '10px 18px',
-                borderRadius: '10px',
-                fontSize: '13px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              🔔 Primaj obavještenja o statusu termina
-            </button>
+                }}
+                style={{
+                  background: 'transparent',
+                  color: '#4caf81',
+                  border: '0.5px solid rgba(50,200,100,.3)',
+                  padding: '10px 18px',
+                  borderRadius: '10px',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                🔔 Primaj obavještenja o statusu termina
+              </button>
+              {pushBannerFeedback && (
+                <div style={{ marginTop: '8px', fontSize: '12px', color: pushBannerFeedback.ok ? '#7ddf9a' : '#ff8a8a' }}>
+                  {pushBannerFeedback.text}
+                </div>
+              )}
+            </div>
+          )}
+          {pushSubscribed && pushBannerFeedback && (
+            <div style={{ marginTop: '10px', fontSize: '12px', color: '#7ddf9a' }}>
+              {pushBannerFeedback.text}
+            </div>
           )}
         </div>
       )}

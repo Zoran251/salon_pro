@@ -7,18 +7,18 @@ import { waitForClientSession } from '@/lib/wait-client-session'
 
 async function registrujPush() {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) return
+  if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') return
   try {
     const { registerServiceWorker, subscribeToPush, sendSubscriptionToServer } = await import('@/lib/web-push/client')
     const reg = await registerServiceWorker()
-    if (reg) {
-      const existing = await reg.pushManager.getSubscription()
-      if (!existing) return // ne traži dozvolu – čekamo da korisnik sam klikne
-      const sub = await subscribeToPush(reg)
-      if (sub) {
-        const session = await waitForClientSession()
-        if (session?.access_token) {
-          await sendSubscriptionToServer(sub, session.access_token)
-        }
+    if (!reg) return
+    const existing = await reg.pushManager.getSubscription()
+    if (!existing) return // ne traži dozvolu – čekamo da korisnik sam klikne
+    const sub = await subscribeToPush(reg)
+    if (sub) {
+      const session = await waitForClientSession()
+      if (session?.access_token) {
+        await sendSubscriptionToServer(sub, session.access_token)
       }
     }
   } catch (e) {

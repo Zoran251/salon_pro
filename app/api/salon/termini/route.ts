@@ -7,9 +7,11 @@ import { getAppRole } from '@/lib/user-role'
 import { SUPABASE_PUBLIC_ENV_MISSING } from '@/lib/supabase-service-role-hint'
 import {
   datumKljucBelgrad,
+  formatDatumVrijemeBelgrad,
   naivniBelgradDatumVremeUUtcIso,
 } from '@/lib/termin-belgrade-vreme'
 import { checkEmployeeShiftAndBreak, parseTimeToMinutes } from '@/lib/zaposleni-schedule'
+import { resolveCustomerForTermin, sendPushToAuthUser } from '@/lib/notifications/push-dispatch'
 
 export const dynamic = 'force-dynamic'
 
@@ -168,7 +170,7 @@ export async function POST(request: Request) {
 
   // Pronađi salon u vlasništvu prijavljenog korisnika (id ili fallback po emailu)
   const salonFields =
-    'id, naziv, radno_od, radno_do, radni_dani_od, radni_dani_do, subota_od, subota_do, nedelja_od, nedelja_do, nedelja_zatvoreno'
+    'id, naziv, slug, radno_od, radno_do, radni_dani_od, radni_dani_do, subota_od, subota_do, nedelja_od, nedelja_do, nedelja_zatvoreno'
 
   let { data: salonRow } = await db
     .from('saloni')
@@ -438,6 +440,33 @@ export async function POST(request: Request) {
 
   if (confirmErr) {
     console.error('[salon/termini] confirm update error:', confirmErr.message)
+  }
+
+  // Ako kupac ima registrovan nalog sa ovim brojem, pošalji mu push potvrdu
+  try {
+    const customer = await resolveCustomerForTermin(db, {
+      salon_id: salonId,
+      client_id: matchedClientId,
+      ime_klijenta: imeKlijenta,
+      telefon_klijenta: telefonKlijenta,
+    })
+    if (customer.authUserId) {
+      const when = formatDatumVrijemeBelgrad(datumVrijemeUtc)
+      const salonSlug = (salonRow as { slug?: string | null }).slug || salonId
+      await sendPushToAuthUser(db, customer.authUserId, {
+        title: `Termin potvrđen — ${salonRow.naziv || 'Salon'}`,
+        body: `${uslugaRow.naziv} (${when}) — Vaš termin je potvrđen, ukoliko trebate izmjeniti nešto uradite to najkasnije 6h prije termina.`,
+        url: `/salon/${salonSlug}`,
+        tag: `termin-potvrda-${inserted.id}`,
+        fcmData: {
+          type: 'appointment_confirmed',
+          salon_id: salonId,
+          termin_id: inserted.id,
+        },
+      })
+    }
+  } catch (pushErr) {
+    console.warn('[salon/termini] Push potvrda greška:', pushErr instanceof Error ? pushErr.message : pushErr)
   }
 
   return NextResponse.json(

@@ -1363,14 +1363,18 @@ export default function Dashboard() {
     const { data: sessionData } = await supabase.auth.getSession()
     const accessTok = sessionData.session?.access_token
     if (accessTok) {
-      void fetch('/api/salon/notify-customer-termin-potvrden', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessTok}`,
-        },
-        body: JSON.stringify({ termin_id: id }),
-      }).catch(() => {})
+      try {
+        await fetch('/api/salon/notify-customer-termin-potvrden', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessTok}`,
+          },
+          body: JSON.stringify({ termin_id: id }),
+        })
+      } catch {
+        // Ne blokiraj osvežavanje liste termina ako push/mejl servis privremeno nije dostupan
+      }
     }
     const { data: refreshed, error: refErr } = await supabase
       .from('termini')

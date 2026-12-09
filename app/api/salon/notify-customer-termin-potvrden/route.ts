@@ -6,8 +6,10 @@ import { rateLimitByIp } from '@/lib/rate-limit'
 import { SUPABASE_PUBLIC_ENV_MISSING } from '@/lib/supabase-service-role-hint'
 import { getAppRole } from '@/lib/user-role'
 import { formatDatumVrijemeBelgrad } from '@/lib/termin-belgrade-vreme'
-import { getServerSupabaseClient } from '@/lib/server-supabase'
-import { sendPushToSubscriptions } from '@/lib/web-push/server'
+import { getServerSupabaseClient, hasServiceRoleKey } from '@/lib/server-supabase'
+import { resolveCustomerForTermin, sendPushToAuthUser } from '@/lib/notifications/push-dispatch'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function getAnonClient() {
   const { url: supabaseUrl, anonKey: supabaseAnonKey, ok } = getPublicSupabaseEnv()
@@ -35,7 +37,7 @@ function getAuthToken(request: Request): string | null {
   return null
 }
 
-/** Posle potvrde termina u dashboardu — šalje korisniku mejl da je termin potvrđen. */
+/** Posle potvrde termina u dashboardu — šalje korisniku push notifikaciju (uvijek) i mejl (ako postoji email). */
 export async function POST(request: Request) {
   const rl = rateLimitByIp(request, 'salon-notify-customer-confirm', { maxRequests: 40, windowMs: 60_000 })
   if (!rl.ok) {
@@ -58,14 +60,13 @@ export async function POST(request: Request) {
   }
 
   const { data: userData, error: userErr } = await anon.auth.getUser(token)
-  if (userErr || !userData.user) {
+  const user = userData.user
+  if (userErr || !user) {
     return NextResponse.json({ error: 'Nevažeća sesija.' }, { status: 401 })
   }
-  if (getAppRole(userData.user) === 'customer') {
+  if (getAppRole(user) === 'customer') {
     return NextResponse.json({ error: 'Samo nalog salona može poslati ovo obaveštenje.' }, { status: 403 })
   }
-
-  const salonId = userData.user.id
 
   let body: { termin_id?: string }
   try {
@@ -75,18 +76,43 @@ export async function POST(request: Request) {
   }
 
   const terminId = typeof body.termin_id === 'string' ? body.termin_id.trim() : ''
-  if (!terminId) {
-    return NextResponse.json({ error: 'Nedostaje termin_id.' }, { status: 400 })
+  if (!terminId || !UUID_RE.test(terminId)) {
+    return NextResponse.json({ error: 'Neispravan termin_id.' }, { status: 400 })
   }
 
   const userClient = getUserClient(token)
   if (!userClient) {
     return NextResponse.json({ error: SUPABASE_PUBLIC_ENV_MISSING }, { status: 500 })
   }
+  const db = hasServiceRoleKey() ? getServerSupabaseClient() || userClient : userClient
 
-  const { data: termin, error: tErr } = await userClient
+  // Pronađi salon u vlasništvu prijavljenog korisnika (id ili fallback po emailu)
+  let { data: salonRow } = await db
+    .from('saloni')
+    .select('id, naziv, slug')
+    .eq('id', user.id)
+    .maybeSingle()
+
+  if (!salonRow && user.email) {
+    const byEmail = await db
+      .from('saloni')
+      .select('id, naziv, slug')
+      .eq('email', user.email)
+      .maybeSingle()
+    salonRow = byEmail.data
+  }
+
+  if (!salonRow) {
+    return NextResponse.json({ error: 'Salon nije pronađen za vaš nalog.' }, { status: 403 })
+  }
+
+  const salonId = salonRow.id
+  const salonNaziv = salonRow.naziv ? String(salonRow.naziv) : 'Salon'
+  const salonSlug = salonRow.slug ? String(salonRow.slug) : salonId
+
+  const { data: termin, error: tErr } = await db
     .from('termini')
-    .select('id, status, datum_vrijeme, ime_klijenta, client_id, usluga_id')
+    .select('id, salon_id, status, datum_vrijeme, ime_klijenta, telefon_klijenta, client_id, usluga_id')
     .eq('id', terminId)
     .eq('salon_id', salonId)
     .maybeSingle()
@@ -107,31 +133,16 @@ export async function POST(request: Request) {
     )
   }
 
-  const { data: klijent, error: cErr } = await userClient
-    .from('salon_clients')
-    .select('email, ime, auth_user_id')
-    .eq('id', termin.client_id as string)
-    .eq('salon_id', salonId)
-    .maybeSingle()
-
-  if (cErr) {
-    return NextResponse.json({ error: cErr.message }, { status: 500 })
-  }
-
-  const customerEmail = typeof klijent?.email === 'string' ? klijent.email.trim() : ''
-  if (!customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
-    return NextResponse.json({ ok: true, skipped: true, reason: 'no_customer_email' })
-  }
-
-  const { data: sal, error: sErr } = await userClient.from('saloni').select('naziv').eq('id', salonId).maybeSingle()
-  if (sErr) {
-    return NextResponse.json({ error: sErr.message }, { status: 500 })
-  }
-  const salonNaziv = sal?.naziv ? String(sal.naziv) : 'Salon'
+  const customer = await resolveCustomerForTermin(db, {
+    salon_id: salonId,
+    client_id: termin.client_id,
+    ime_klijenta: termin.ime_klijenta,
+    telefon_klijenta: termin.telefon_klijenta,
+  })
 
   let uslugaNaziv = ''
   if (termin.usluga_id) {
-    const { data: u } = await userClient
+    const { data: u } = await db
       .from('usluge')
       .select('naziv')
       .eq('id', String(termin.usluga_id))
@@ -141,66 +152,95 @@ export async function POST(request: Request) {
   }
 
   const when = formatDatumVrijemeBelgrad(termin.datum_vrijeme as string)
-  const imeK =
-    typeof klijent?.ime === 'string' && klijent.ime.trim()
-      ? klijent.ime.trim()
-      : String(termin.ime_klijenta || 'korisniče')
-
   const upozorenjeCrnaLista =
     'Vaš termin je potvrđen, ukoliko trebate izmjeniti nešto uradite to najkasnije 6h prije termina.'
 
-  const text = [
-    `Poštovani/a ${imeK},`,
-    '',
-    `Salon "${salonNaziv}" je potvrdio vaš termin.`,
-    '',
-    ...(uslugaNaziv ? [`Usluga: ${uslugaNaziv}`] : []),
-    `Datum i vreme: ${when}`,
-    '',
-    upozorenjeCrnaLista,
-    '',
-    '— SalonPro',
-  ].join('\n')
-
-  const r = await sendTransactionalEmail({
-    to: customerEmail,
-    subject: `Potvrđen termin — ${salonNaziv}`,
-    text,
-  })
-
-  if (!r.ok && !r.skipped) {
-    return NextResponse.json({ error: 'Slanje mejla nije uspelo.' }, { status: 502 })
-  }
-
-  // Push notifikacija klijentu preko Web Push
-  const authUserId = typeof klijent?.auth_user_id === 'string' ? klijent.auth_user_id : null
-  if (authUserId) {
+  // 1) Push notifikacija klijentu (Web Push + FCM fallback), nezavisno od mejla
+  let pushSent = 0
+  if (customer.authUserId) {
     try {
-      const serverClient = getServerSupabaseClient()
-      if (serverClient) {
-        const { data: subscriptions } = await serverClient
-          .from('device_tokens')
-          .select('endpoint, auth_key, p256dh_key')
-          .eq('user_id', authUserId)
-          .not('endpoint', 'is', null)
-        if (subscriptions && subscriptions.length > 0) {
-          await sendPushToSubscriptions(
-            subscriptions as Array<{ endpoint: string; auth_key: string; p256dh_key: string }>,
-            {
-              title: `Termin potvrđen — ${salonNaziv}`,
-              body: 'Vaš termin je potvrđen, ukoliko trebate izmjeniti nešto uradite to najkasnije 6h prije termina.',
-              url: `/salon/${salonId}`,
-            },
-            async (endpoint) => {
-              await serverClient.from('device_tokens').delete().eq('endpoint', endpoint)
-            },
-          )
-        }
-      }
+      const pushRes = await sendPushToAuthUser(db, customer.authUserId, {
+        title: `Termin potvrđen — ${salonNaziv}`,
+        body: `${uslugaNaziv ? `${uslugaNaziv} (${when}) — ` : `${when} — `}${upozorenjeCrnaLista}`,
+        url: `/salon/${salonSlug}`,
+        tag: `termin-potvrda-${termin.id}`,
+        fcmData: {
+          type: 'appointment_confirmed',
+          salon_id: salonId,
+          termin_id: termin.id,
+        },
+      })
+      pushSent = pushRes.totalSent
     } catch (pushErr) {
       console.error('[notify-customer] Push error:', pushErr instanceof Error ? pushErr.message : pushErr)
     }
   }
 
-  return NextResponse.json({ ok: true, sent: r.ok, skipped: Boolean(r.skipped) })
+  // 2) Osiguraj in-app notifikaciju ukoliko nije već kreirana DB triggerom
+  if (customer.clientId) {
+    try {
+      const { data: existingNotif } = await db
+        .from('notifications')
+        .select('id')
+        .eq('appointment_id', termin.id)
+        .eq('tip', 'appointment_confirmed')
+        .limit(1)
+        .maybeSingle()
+
+      if (!existingNotif) {
+        await db.from('notifications').insert({
+          salon_id: salonId,
+          client_id: customer.clientId,
+          tip: 'appointment_confirmed',
+          title: `Termin je potvrđen — ${salonNaziv}`,
+          body: `${uslugaNaziv ? `${uslugaNaziv} (${when}) — ` : `${when} — `}${upozorenjeCrnaLista}`,
+          appointment_id: termin.id,
+        })
+      }
+    } catch {
+      // silent
+    }
+  }
+
+  // 3) Transakcijski mejl ako kupac ima validan email (greška mejla ne blokira push)
+  const customerEmail = customer.email
+  let emailSent = false
+  let emailSkipped = false
+  let emailError: string | undefined
+
+  if (customerEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+    const text = [
+      `Poštovani/a ${customer.ime},`,
+      '',
+      `Salon "${salonNaziv}" je potvrdio vaš termin.`,
+      '',
+      ...(uslugaNaziv ? [`Usluga: ${uslugaNaziv}`] : []),
+      `Datum i vreme: ${when}`,
+      '',
+      upozorenjeCrnaLista,
+      '',
+      '— SalonPro',
+    ].join('\n')
+
+    const r = await sendTransactionalEmail({
+      to: customerEmail,
+      subject: `Potvrđen termin — ${salonNaziv}`,
+      text,
+    })
+    emailSent = Boolean(r.ok && !r.skipped)
+    emailSkipped = Boolean(r.skipped)
+    if (!r.ok && !r.skipped) {
+      emailError = r.error || 'Slanje mejla nije uspelo.'
+    }
+  } else {
+    emailSkipped = true
+  }
+
+  return NextResponse.json({
+    ok: true,
+    pushSent,
+    emailSent,
+    emailSkipped,
+    ...(emailError ? { emailError } : {}),
+  })
 }

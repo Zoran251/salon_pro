@@ -128,6 +128,8 @@ export default function ClientProfileView({
   renderEmployeeAvatar,
 }: ClientProfileViewProps) {
   const [nowMs, setNowMs] = React.useState(() => Date.now())
+  const [pushToggleLoading, setPushToggleLoading] = React.useState(false)
+  const [pushFeedback, setPushFeedback] = React.useState<{ ok: boolean; text: string } | null>(null)
 
   React.useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30000)
@@ -375,38 +377,43 @@ export default function ClientProfileView({
               <div>
                 <h3 style={{ fontSize: '15px', fontWeight: 500, color: '#f5f0e8', marginBottom: '4px' }}>Push obavještenja</h3>
                 <p style={{ fontSize: '12px', color: 'rgba(245,240,232,.5)', lineHeight: 1.5 }}>
-                  Primajte obavještenja direktno u pregledniku (potvrda termina, podsjetnik, otkazivanje)
+                  Primajte obavještenja direktno u pregledniku (potvrda termina, podsjetnik 24h i 1h prije termina)
                 </p>
               </div>
               <button
                 type="button"
+                disabled={pushToggleLoading}
                 onClick={async () => {
+                  setPushFeedback(null)
+                  setPushToggleLoading(true)
                   try {
-                    const { registerServiceWorker, subscribeToPush, sendSubscriptionToServer, unsubscribeFromPush } = await import('@/lib/web-push/client')
+                    const { registerServiceWorker, enablePushNotifications, unsubscribeFromPush } = await import('@/lib/web-push/client')
+                    const { supabase } = await import('@/lib/supabase')
+                    const session = await supabase.auth.getSession()
+                    const token = session.data.session?.access_token
+                    if (!token) {
+                      setPushFeedback({ ok: false, text: 'Prijavite se ponovo da biste promijenili push obavještenja.' })
+                      return
+                    }
                     if (pushSubscribed) {
                       const reg = await registerServiceWorker()
-                      if (reg) {
-                        const session = (await import('@/lib/supabase')).supabase.auth.getSession()
-                        const token = (await session).data.session?.access_token
-                        if (token) await unsubscribeFromPush(reg, token)
-                      }
+                      if (reg) await unsubscribeFromPush(reg, token)
                       setPushSubscribed(false)
+                      setPushFeedback({ ok: true, text: 'Push obavještenja su isključena na ovom uređaju.' })
                     } else {
-                      const reg = await registerServiceWorker()
-                      if (reg) {
-                        const sub = await subscribeToPush(reg)
-                        if (sub) {
-                          const session = (await import('@/lib/supabase')).supabase.auth.getSession()
-                          const token = (await session).data.session?.access_token
-                          if (token) {
-                            await sendSubscriptionToServer(sub, token)
-                            setPushSubscribed(true)
-                          }
-                        }
+                      const res = await enablePushNotifications(token)
+                      if (res.ok) {
+                        setPushSubscribed(true)
+                        setPushFeedback({ ok: true, text: 'Push obavještenja su aktivna za potvrde i podsjetnike (24h i 1h).' })
+                      } else {
+                        setPushFeedback({ ok: false, text: res.error || 'Aktivacija push obavještenja nije uspjela.' })
                       }
                     }
                   } catch (e) {
                     console.error('[push] greška:', e)
+                    setPushFeedback({ ok: false, text: 'Došlo je do greške pri podešavanju obavještenja.' })
+                  } finally {
+                    setPushToggleLoading(false)
                   }
                 }}
                 style={{
@@ -418,12 +425,28 @@ export default function ClientProfileView({
                   borderRadius: '10px',
                   fontSize: '13px',
                   fontWeight: 600,
-                  cursor: 'pointer',
+                  cursor: pushToggleLoading ? 'wait' : 'pointer',
+                  opacity: pushToggleLoading ? 0.7 : 1,
                 }}
               >
-                {pushSubscribed ? '✓ Omogućena' : 'Omogući'}
+                {pushToggleLoading ? 'Sačekajte…' : pushSubscribed ? '✓ Omogućena' : 'Omogući'}
               </button>
             </div>
+            {pushFeedback && (
+              <div
+                style={{
+                  marginTop: '12px',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  background: pushFeedback.ok ? 'rgba(50,200,100,.1)' : 'rgba(220,50,50,.1)',
+                  border: pushFeedback.ok ? '0.5px solid rgba(50,200,100,.25)' : '0.5px solid rgba(220,50,50,.3)',
+                  color: pushFeedback.ok ? '#7ddf9a' : '#ff8a8a',
+                  fontSize: '12px',
+                }}
+              >
+                {pushFeedback.text}
+              </div>
+            )}
           </div>
 
           {clientSummary && obavestenja.length > 0 && (
