@@ -1,83 +1,59 @@
 # SalonPro Security Guide
 
-Vodič za bezbednosno ojačavanje aplikacije pre i tokom produkcije.
+Vodič za bezbjednosno ojačavanje aplikacije i pregled zaštita implementiranih u trenutnom kodu.
 
 ## Implementirane zaštite
 
-| Zaštita | Status | Detalji |
-|---------|--------|---------|
+| Zaštita | Status | Detalji u kodu |
+|---------|--------|----------------|
 | Security Headers (HSTS, nosniff, Referrer-Policy, Permissions-Policy) | ✅ | `next.config.ts` |
 | Content-Security-Policy (nonce-based) | ✅ | `proxy.ts` — Report-Only u dev, enforced u produkciji |
-| Rate limiting (auth, registracija) | ✅ | `lib/rate-limit.ts` — 10/min login, 5/min register |
-| Auth na svim API rutama | ✅ | Bearer token ili httpOnly cookie |
-| UUID validacija na rutama | ✅ | Regex check pre obrade |
-| Sanitizovani error odgovori | ✅ | Generičke poruke klijentu, detalji u server logu |
-| RLS (Row Level Security) | ✅ | Na svim tabelama u Supabase |
+| Rate limiting (IP-based) | ✅ | `lib/rate-limit.ts` — auth, registracija, ručni unos termina, potvrde, žalbe, registracija uređaja, cron |
+| Auth i provjera uloge na API rutama | ✅ | Bearer JWT token (`anon.auth.getUser`) ili httpOnly cookie + provjera `app_role` (`salon_owner` / `customer`) |
+| Zaštita admin ruta | ✅ | `lib/admin-api-auth.ts` + `lib/platform-admin.ts` (`isPlatformAdminEmail`) na `/api/admin/*` |
+| Zaštita cron rute | ✅ | `app/api/cron/termin-reminder/route.ts` — `CRON_SECRET` provjera u stalnom vremenu (`crypto.timingSafeEqual`), obavezno u produkciji |
+| Zaštita registracije push uređaja | ✅ | `app/api/notifications/register-device/route.ts` — validacija `https:` endpointa i provjera vlasništva salona prije upisa `salon_id` |
+| Potpisani tokeni za žalbe | ✅ | `lib/blacklist.ts` — HMAC-SHA256 potpisani `appeal_token` za blokirane kupce |
+| GDPR izolacija crne liste | ✅ | Saloni vide samo vlastite blokade (`salon_id`), dok globalni pregled žalbi ima samo `/admin` |
+| Poslovna pravila termina na serveru i u bazi | ✅ | Provjera radnog vremena, smjena/pauza zaposlenih i `pg_advisory_xact_lock` protiv preklapanja |
+| UUID validacija i sanitizovani error odgovori | ✅ | Regex validacija ID-eva; klijentu idu jasne poruke bez curenja internih detalja |
+| RLS (Row Level Security) | ✅ | Aktivno na tabelama u Supabase-u (`saloni`, `termini`, `salon_clients`, `notifications`, `device_tokens`, itd.) |
 | httpOnly cookie za sesiju | ✅ | `lib/auth-cookies.ts` + `/api/auth/password` |
 | Audit log | ✅ | `db/migrations/2026-05-12_audit_log.sql` — automatski trigeri |
-| 2FA / MFA (TOTP) | ✅ | `/api/auth/mfa` — enroll, challenge, verify, unenroll |
-| app_role zaštita | ✅ | Samo `customer` dozvoljen kroz signup API |
+| 2FA / MFA (TOTP) | ✅ | `/api/auth/mfa` — `enroll`, `challenge`, `verify`, `unenroll`, `list` |
 
 ## Pre produkcije — obavezno
 
 ### 1. Supabase konfiguracija
-- [ ] Ukloni default Supabase kredencijale iz `.env.local` i koristi samo produkcijske
-- [ ] Proveri da su sve RLS politike aktivne (`alter table ... enable row level security`)
-- [ ] Primeni SVE migracije iz `db/migrations/` redom po datumu
-- [ ] U Supabase Dashboard → Authentication → URL Configuration dodaj produkcijski domen
-- [ ] Uključi "Confirm email" za registraciju (Authentication → Settings)
-- [ ] Postavi `SUPABASE_SERVICE_ROLE_KEY` samo kao server-only varijablu (nikad u klijent)
+- [ ] Postavi produkcijske Supabase URL/ključeve u okruženje (u `lib/env-supabase.ts` postoje fallback vrijednosti radi lokalnog pokretanja; na produkciji uvijek koristi env varijable svog projekta).
+- [ ] Provjeri da su sve RLS politike aktivne (`alter table ... enable row level security`).
+- [ ] Primijeni sve migracije iz `db/migrations/` redoslijedom po datumu (zaključno sa `2026-08-28`).
+- [ ] U Supabase Dashboard → Authentication → URL Configuration dodaj produkcijski domen.
+- [ ] Postavi **`SUPABASE_SERVICE_ROLE_SECRET`** isključivo kao server-only varijablu (nikad sa `NEXT_PUBLIC_`).
 
 ### 2. Environment varijable (Vercel)
 - [ ] `NEXT_PUBLIC_SUPABASE_URL` — Supabase URL
-- [ ] `NEXT_PUBLIC_SUPABASE_ANON_KEY` — Supabase anon key
-- [ ] `SUPABASE_SERVICE_ROLE_KEY` — server-only
-- [ ] `NEXT_PUBLIC_SITE_URL` — tvoj produkcijski domen (za QR kodove i linkove)
+- [ ] `NEXT_PUBLIC_SUPABASE_ANON_KEY` (ili `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`) — javni Supabase ključ
+- [ ] `SUPABASE_SERVICE_ROLE_SECRET` — server-only service role ključ
+- [ ] `NEXT_PUBLIC_SITE_URL` — produkcijski domen (za QR kodove i javne linkove)
+- [ ] `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` — Web Push ključevi (`VAPID_PRIVATE_KEY` je strogo server-only)
+- [ ] `CRON_SECRET` — tajni token za `/api/cron/termin-reminder`
+- [ ] `RESEND_API_KEY`, `EMAIL_FROM`, `SALON_ADMIN_EMAIL` — ako koristiš slanje emailova
 
-### 3. CSP monitoring
-- [ ] Prati CSP violation reporte u browser dev tools (Report-Only mod)
-- [ ] Kad nema lažnih pozitivnih, prebaci na enforcing CSP (automatski u produkciji)
-- [ ] Razmotriti `/api/csp-report` endpoint za logovanje violation-a
+### 3. CSP i autentifikacija
+- [ ] Prati eventualna CSP upozorenja u browser dev tools (Report-Only u razvoju, enforced u produkciji preko `proxy.ts`).
+- [ ] Provjeri u Supabase Dashboard → Authentication → Multi-Factor Authentication da je TOTP uključen ako koristiš `/api/auth/mfa`.
 
-### 4. 2FA deployment
-- [ ] U Supabase Dashboard → Authentication → Multi-Factor Authentication uključi TOTP
-- [ ] Dodaj MFA UI u dashboard profil sekciju za enrollment
-- [ ] Razmotriti obavezno MFA za vlasnika salona
+## Provjere pri testiranju
 
-## Penetracijsko testiranje — checklist
+### Autentifikacija i sesija
+- [ ] Rate limit na `/api/auth/password` blokira brute-force pokušaje (10/min po IP adresi).
+- [ ] Neautentifikovani zahtjevi na `/api/notifications/register-device`, `/api/salon/termini`, `/api/salon/notify-customer-termin-potvrden` i `/api/admin/*` vraćaju `401`/`403`.
+- [ ] `/api/cron/termin-reminder` bez ispravnog `CRON_SECRET` vraća `401` (ili `503` ako secret nedostaje u produkciji).
+- [ ] `POST /api/auth/signout` čisti httpOnly cookies.
 
-### Autentifikacija
-- [ ] Brute force na `/api/auth/password` — rate limit blokira posle 10 pokušaja/min
-- [ ] Token u URL-u — proveriti da klijentski kod koristi `Authorization` header
-- [ ] Session fixation — svaki login generiše novi token
-- [ ] Logout — `POST /api/auth/signout` briše httpOnly cookies
-
-### Autorizacija
-- [ ] IDOR — pokušaj pristupa tuđim podacima (salonima, terminima, rashodima)
-- [ ] Privilege escalation — pokušaj self-assign `salon_owner` role (blokiran)
-- [ ] RLS bypass — direktan Supabase API poziv sa anon key (treba biti blokiran)
-
-### Injection
-- [ ] SQL injection — sve ide kroz Supabase PostgREST (parametrizovano)
-- [ ] XSS — CSP blokira inline skripte bez nonce-a
-- [ ] CSRF — JSON API sa token auth (nije ranjiv na klasičan CSRF)
-
-### Infrastruktura
-- [ ] HTTPS — HSTS header primorava HTTPS
-- [ ] Clickjacking — `frame-ancestors 'none'` u CSP
-- [ ] Open redirect — proveriti `next` parametre u redirect logici
-- [ ] Error leakage — svi API error odgovori su generički
-
-### Podaci
-- [ ] Audit log — proveriti da se promene beleže u `audit_log` tabeli
-- [ ] Backup — Supabase automatski pravi point-in-time recovery backup (Pro plan)
-- [ ] Encryption at rest — Supabase PostgreSQL koristi AES-256
-
-## Preporuke za budućnost
-
-1. **Web Application Firewall (WAF)** — Vercel ili Cloudflare WAF za dodatnu zaštitu
-2. **Penetration test** — angažuj profesionalnu firmu pre velikog launch-a
-3. **Bug bounty** — razmotriti program za prijavu ranjivosti
-4. **SOC 2 Type II** — ako ciljaš enterprise klijente
-5. **GDPR compliance** — pravo na brisanje, data export, privacy policy
-6. **Supabase Vault** — za enkripciju osetljivih polja na application nivou
+### Autorizacija i podaci
+- [ ] IDOR zaštita: salon ne može pristupiti niti mijenjati termine, usluge, slike ili blokade drugog salona; kupac ne može registrovati `device_tokens.salon_id` na tuđi salon.
+- [ ] Privilege escalation: self-assign `salon_owner` uloge je blokiran; pristup `/admin` je ograničen na `PLATFORM_ADMIN_EMAIL`.
+- [ ] Injection i XSS: svi upiti idu parametrizovano preko Supabase PostgREST-a / RPC-a; CSP sa nonce-om blokira neovlaštene inline skripte; `frame-ancestors 'none'` štiti od clickjackinga.
+- [ ] HTTPS / HSTS: `next.config.ts` postavlja `Strict-Transport-Security`, `X-Content-Type-Options: nosniff` i strogu `Permissions-Policy`.

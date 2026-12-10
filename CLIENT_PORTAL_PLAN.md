@@ -1,6 +1,6 @@
 # Client Portal Plan (Salon-specific)
 
-> **Aktuelno stanje implementacije i backlog:** vidi **[STANJE_PROJEKTA.md](./STANJE_PROJEKTA.md)**. Ovaj fajl zadržavamo kao istorijski arhitektonski nacrt.
+> **Istorijski arhitektonski nacrt:** Većina funkcionalnosti iz ovog plana je u međuvremenu implementirana (portal kupca na `/salon/[slug]`, `GET/PATCH /api/clients/me`, izmjena/otkazivanje termina, automatsko brojanje lojalnosti, recenzije, Web Push obavještenja i 24h/1h podsjetnici, kao i žalbe na crnu listu). Za aktuelno stanje vidi **[STANJE_PROJEKTA.md](./STANJE_PROJEKTA.md)**.
 
 This plan is tailored to the current app architecture:
 - Salon owner app: `app/dashboard/page.tsx`
